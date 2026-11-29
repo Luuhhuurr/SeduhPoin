@@ -190,10 +190,25 @@ func (h *AdminHandler) TogglePromo(w http.ResponseWriter, r *http.Request) {
 
 func (h *AdminHandler) Promo(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
-		a, _ := time.Parse("2006-01-02T15:04", r.FormValue("mulai"))
-		b, _ := time.Parse("2006-01-02T15:04", r.FormValue("berakhir"))
+		// Parsing tanggal (format YYYY-MM-DD atau fallback YYYY-MM-DDTHH:MM)
+		mulaiStr := r.FormValue("mulai")
+		berakhirStr := r.FormValue("berakhir")
+
+		a, errA := time.Parse("2006-01-02", mulaiStr)
+		if errA != nil {
+			a, _ = time.Parse("2006-01-02T15:04", mulaiStr)
+		}
+
+		b, errB := time.Parse("2006-01-02", berakhirStr)
+		if errB != nil {
+			b, _ = time.Parse("2006-01-02T15:04", berakhirStr)
+		} else {
+			// Jika format tanggal saja, set jam berakhir ke akhir hari (23:59:59)
+			b = b.Add(23*time.Hour + 59*time.Minute + 59*time.Second)
+		}
+
 		if r.FormValue("nama") == "" || a.IsZero() || b.IsZero() || !b.After(a) || angka(r.FormValue("nilai")) < 0 || angka(r.FormValue("minimal")) < 0 {
-			http.Error(w, "Data promo atau periode tidak valid", http.StatusBadRequest)
+			http.Error(w, "Data promo atau periode tanggal tidak valid", http.StatusBadRequest)
 			return
 		}
 		promoID := angka(r.FormValue("id"))
