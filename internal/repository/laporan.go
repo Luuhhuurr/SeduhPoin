@@ -201,14 +201,17 @@ func (r *AdminRepo) PoinAktif(ctx context.Context, f model.FilterLaporan) (Lapor
 		  AND p.diperoleh_at >= ? AND p.diperoleh_at < ?
 		GROUP BY c.id, c.nama
 		UNION ALL
-		SELECT 'Tanpa Atribusi Cabang',
-		       CAST(COALESCE(SUM(p.sisa), 0) AS SIGNED),
-		       CAST(COALESCE(SUM(p.sisa) * ?, 0) AS SIGNED)
-		FROM poin_member p
-		WHERE p.transaksi_id IS NULL
-		  AND p.status = 'AKTIF' AND p.kadaluarsa_at > NOW() AND p.sisa > 0
-		  AND ? = 0
-		  AND p.diperoleh_at >= ? AND p.diperoleh_at < ?
+		SELECT x.nama, x.total_poin, x.total_nilai FROM (
+			SELECT 'Tanpa Atribusi Cabang' AS nama,
+			       CAST(COALESCE(SUM(p.sisa), 0) AS SIGNED) AS total_poin,
+			       CAST(COALESCE(SUM(p.sisa) * ?, 0) AS SIGNED) AS total_nilai
+			FROM poin_member p
+			WHERE p.transaksi_id IS NULL
+			  AND p.status = 'AKTIF' AND p.kadaluarsa_at > NOW() AND p.sisa > 0
+			  AND ? = 0
+			  AND p.diperoleh_at >= ? AND p.diperoleh_at < ?
+			GROUP BY (p.transaksi_id IS NULL)
+		) x
 	`, nilaiPoinPerPoin, f.CabangID, f.CabangID, mulai, selesai,
 		nilaiPoinPerPoin, f.CabangID, mulai, selesai)
 	if err != nil {
