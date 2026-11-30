@@ -64,13 +64,9 @@ func (r *AdminRepo) BatalkanTransaksi(ctx context.Context, transaksiID int) erro
 		return err
 	}
 
-	// 4. Kembalikan poin yang pernah ditukarkan ke saldo aktif member (masa berlaku 6 bulan)
+	// 4. Kembalikan poin yang pernah ditukar ke batch asalnya (FEFO)
 	if memberID.Valid && memberID.Int64 > 0 && poinDigunakan > 0 {
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO poin_member (member_id, transaksi_id, jumlah, sisa, diperoleh_at, kadaluarsa_at, status)
-			VALUES (?, ?, ?, ?, NOW(), NOW() + INTERVAL 6 MONTH, 'AKTIF')
-		`, memberID.Int64, transaksiID, poinDigunakan, poinDigunakan)
-		if err != nil {
+		if err := pulihkanPoin(ctx, tx, transaksiID, memberID.Int64, poinDigunakan); err != nil {
 			return err
 		}
 	}
@@ -125,4 +121,96 @@ func (r *AdminRepo) BatalkanTransaksi(ctx context.Context, transaksiID int) erro
 	}
 
 	return tx.Commit()
+}
+
+// pulihkanPoin mengembalikan poin yang ditukar sebuah transaksi ke batch poin
+// asalnya sehingga masa berlaku dan struktur batch tetap konsisten. Alokasi
+// batch dicatat di tabel transaksi_poin; transaksi lama yang belum punya
+// catatan memakai pendekatan batch terdekat yang masih berlaku.
+func pulihkanPoin(ctx context.Context, tx *sql.Tx, transaksiID int, memberID int64, jumlah int) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT poin_id, jumlah FROM transaksi_poin WHERE transaksi_id = ? ORDER BY id ASC
+	`, transaksiID)
+	if err != nil {
+		return err
+	}
+	type alokasi struct {
+		poinID int64
+		jumlah int
+	}
+	var daftar []alokasi
+	for rows.Next() {
+		var a alokasi
+		if err := rows.Scan(&a.poinID, &a.jumlah); err != nil {
+			rows.Close()
+			return err
+		}
+		daftar = append(daftar, a)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	sisa := jumlah
+	for _, a := range daftar {
+		if sisa <= 0 {
+			break
+		}
+		kembalikan := a.jumlah
+		if kembalikan > sisa {
+			kembalikan = sisa
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE poin_member SET sisa = LEAST(sisa + ?, jumlah) WHERE id = ?
+		`, kembalikan, a.poinID); err != nil {
+			return err
+		}
+		sisa -= kembalikan
+	}
+
+	if sisa > 0 {
+		// Transaksi lama tanpa catatan alokasi: kembalikan ke batch aktif
+		// yang paling dekat kedaluwarsa dan masih punya ruang.
+		batches, err := tx.QueryContext(ctx, `
+			SELECT id, jumlah, sisa
+			FROM poin_member
+			WHERE member_id = ? AND status = 'AKTIF' AND kadaluarsa_at > NOW()
+			ORDER BY kadaluarsa_at ASC, id ASC
+			FOR UPDATE
+		`, memberID)
+		if err != nil {
+			return err
+		}
+		defer batches.Close()
+		for batches.Next() {
+			var id, jumlahBatch, sisaBatch int64
+			if err := batches.Scan(&id, &jumlahBatch, &sisaBatch); err != nil {
+				return err
+			}
+			if sisa <= 0 {
+				break
+			}
+			ruang := jumlahBatch - sisaBatch
+			if ruang <= 0 {
+				continue
+			}
+			kembalikan := ruang
+			if int64(sisa) < kembalikan {
+				kembalikan = int64(sisa)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE poin_member SET sisa = LEAST(sisa + ?, jumlah) WHERE id = ?
+			`, kembalikan, id); err != nil {
+				return err
+			}
+			sisa -= int(kembalikan)
+		}
+		if err := batches.Err(); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

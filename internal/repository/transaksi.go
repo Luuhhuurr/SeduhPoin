@@ -20,144 +20,15 @@ func (e ErrValidasi) Error() string { return e.Pesan }
 // TambahTransaksiKasir menyimpan transaksi penjualan POS sekaligus mencatat
 // item produk, pengurangan stok, promo kombinasi, penukaran poin FEFO,
 // perolehan poin baru (6 bulan), serta ledger transaksi_promo.
+//
+// Subtotal, diskon, dan perolehan poin SELALU dihitung server dari data
+// produk, promo, dan saldo poin member. Nilai yang dikirim kasir tidak pernah
+// dipakai, sehingga kasir tidak dapat memanipulasi nominal transaksi.
 func (r *AdminRepo) TambahTransaksiKasir(ctx context.Context, in model.TransaksiInput) error {
 	if in.CabangID <= 0 {
 		return ErrValidasi{Pesan: "Cabang transaksi belum dipilih"}
 	}
-
-	// Jika kasir memilih daftar produk (Lingkup 3 POS lengkap)
-	if len(in.Items) > 0 {
-		return r.prosesTransaksiPOS(ctx, in)
-	}
-
-	// Fallback jika masih memakai input subtotal manual
-	if in.Subtotal <= 0 {
-		return ErrValidasi{Pesan: "Pilih minimal 1 produk atau isi subtotal belanja"}
-	}
-
-	alokasi, diskon, err := gabungAlokasi(in.Promo)
-	if err != nil {
-		return err
-	}
-	if diskon > in.Subtotal {
-		return ErrValidasi{Pesan: "Total diskon promo melebihi subtotal belanja"}
-	}
-
-	tx, err := r.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-
-	poinTukar, err := tukarPoin(ctx, tx, in.MemberID, in.PoinDigunakan)
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	bayar := in.Subtotal - diskon - poinTukar*nilaiPoinPerPoin
-	if bayar < 0 {
-		tx.Rollback()
-		return ErrValidasi{Pesan: "Total poin yang ditukar terlalu besar untuk nilai transaksi"}
-	}
-
-	var mID, vID any
-	if in.MemberID > 0 {
-		mID = in.MemberID
-	}
-	if in.VoucherID > 0 {
-		vID = in.VoucherID
-	}
-
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO transaksi (cabang_id, member_id, voucher_id, poin_digunakan, subtotal, total_diskon, total_bayar, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'SELESAI')
-	`, in.CabangID, mID, vID, poinTukar, in.Subtotal, diskon, bayar)
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-	transaksiID, err := res.LastInsertId()
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	for _, a := range alokasi {
-		var jenis string
-		var aktif bool
-		var maksimal, terpakai int
-		err := tx.QueryRowContext(ctx, `
-			SELECT jenis, aktif, COALESCE(maksimal_pemakaian, 0), terpakai FROM promo WHERE id = ?
-		`, a.PromoID).Scan(&jenis, &aktif, &maksimal, &terpakai)
-		if errors.Is(err, sql.ErrNoRows) {
-			tx.Rollback()
-			return ErrValidasi{Pesan: fmt.Sprintf("Promo #%d tidak ditemukan", a.PromoID)}
-		}
-		if err != nil {
-			tx.Rollback()
-			return err
-		}
-		if !aktif {
-			tx.Rollback()
-			return ErrValidasi{Pesan: fmt.Sprintf("Promo #%d sedang tidak aktif", a.PromoID)}
-		}
-		if maksimal > 0 && terpakai >= maksimal {
-			tx.Rollback()
-			return ErrValidasi{Pesan: fmt.Sprintf("Kuota promo #%d sudah habis", a.PromoID)}
-		}
-
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO transaksi_promo (transaksi_id, promo_id, jenis, diskon) VALUES (?, ?, ?, ?)
-		`, transaksiID, a.PromoID, jenis, a.Diskon); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE promo SET terpakai = terpakai + 1 WHERE id = ?", a.PromoID); err != nil {
-			tx.Rollback()
-			return err
-		}
-
-		if a.VoucherKode == "" {
-			continue
-		}
-		var vIDvoucher int
-		var vPromoID, kuota, vTerpakai int
-		err = tx.QueryRowContext(ctx, `
-			SELECT id, promo_id, kuota, terpakai FROM voucher WHERE kode = ?
-		`, a.VoucherKode).Scan(&vIDvoucher, &vPromoID, &kuota, &vTerpakai)
-		if errors.Is(err, sql.ErrNoRows) {
-			tx.Rollback()
-			return ErrValidasi{Pesan: fmt.Sprintf("Kode voucher %s tidak ditemukan", a.VoucherKode)}
-		}
-		if err != nil {
-			tx.Rollback()
-			return err
-		}
-		if vPromoID != a.PromoID {
-			tx.Rollback()
-			return ErrValidasi{Pesan: fmt.Sprintf("Kode voucher %s tidak berlaku untuk promo yang dipilih", a.VoucherKode)}
-		}
-		if vTerpakai >= kuota {
-			tx.Rollback()
-			return ErrValidasi{Pesan: fmt.Sprintf("Kuota voucher %s sudah habis", a.VoucherKode)}
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE voucher SET terpakai = terpakai + 1 WHERE id = ?", vIDvoucher); err != nil {
-			tx.Rollback()
-			return err
-		}
-	}
-
-	if in.MemberID > 0 && in.PoinDiperoleh > 0 {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO poin_member (member_id, transaksi_id, jumlah, sisa, diperoleh_at, kadaluarsa_at, status)
-			VALUES (?, ?, ?, ?, NOW(), NOW() + INTERVAL 6 MONTH, 'AKTIF')
-		`, in.MemberID, transaksiID, in.PoinDiperoleh, in.PoinDiperoleh); err != nil {
-			tx.Rollback()
-			return err
-		}
-	}
-
-	return tx.Commit()
+	return r.prosesTransaksiPOS(ctx, in)
 }
 
 // prosesTransaksiPOS menjalankan seluruh logika Lingkup 3 secara atomik:
@@ -234,9 +105,10 @@ func (r *AdminRepo) prosesTransaksiPOS(ctx context.Context, in model.TransaksiIn
 		voucherID = vid
 	}
 
-	// 4. Ambil tingkat member & saldo poin aktif (jika member dipilih)
+	// 4. Ambil tingkat member & kunci batch poin aktif (FEFO) member terpilih
 	tingkat := "SILVER"
 	saldoPoin := 0
+	var batches []batchPoin
 	if in.MemberID > 0 {
 		var aktif bool
 		err := tx.QueryRowContext(ctx, `
@@ -248,12 +120,12 @@ func (r *AdminRepo) prosesTransaksiPOS(ctx context.Context, in model.TransaksiIn
 		if err != nil {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COALESCE(SUM(sisa), 0)
-			FROM poin_member
-			WHERE member_id = ? AND status = 'AKTIF' AND sisa > 0 AND kadaluarsa_at > NOW()
-		`, in.MemberID).Scan(&saldoPoin); err != nil {
+		batches, err = kunciBatchPoin(ctx, tx, in.MemberID)
+		if err != nil {
 			return err
+		}
+		for _, b := range batches {
+			saldoPoin += b.Sisa
 		}
 		if in.PoinDigunakan > saldoPoin {
 			return ErrValidasi{Pesan: fmt.Sprintf("Poin yang ditukar (%d) melebihi saldo poin aktif member (%d poin)", in.PoinDigunakan, saldoPoin)}
@@ -271,8 +143,8 @@ func (r *AdminRepo) prosesTransaksiPOS(ctx context.Context, in model.TransaksiIn
 		return ErrValidasi{Pesan: fmt.Sprintf("Penukaran poin maksimal 50%% dari tagihan setelah promo (%d poin)", maksPoin50)}
 	}
 
-	// 6. Potong poin member dengan urutan FEFO
-	poinTukar, err := tukarPoin(ctx, tx, in.MemberID, hasil.PoinDipakai)
+	// 6. Potong poin member dengan urutan FEFO dari batch yang sudah terkunci
+	poinTukar, alokasi, err := tukarPoin(ctx, tx, batches, hasil.PoinDipakai)
 	if err != nil {
 		return err
 	}
@@ -345,6 +217,15 @@ func (r *AdminRepo) prosesTransaksiPOS(ctx context.Context, in model.TransaksiIn
 		}
 	}
 
+	// 11. Catat batch poin yang terpakai supaya pembatalan dapat memulihkannya
+	for _, a := range alokasi {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO transaksi_poin (transaksi_id, poin_id, jumlah) VALUES (?, ?, ?)
+		`, transaksiID, a.PoinID, a.Jumlah); err != nil {
+			return err
+		}
+	}
+
 	return tx.Commit()
 }
 
@@ -400,6 +281,10 @@ func ambilPromoAktifCabang(ctx context.Context, tx *sql.Tx, cabangID int) ([]kal
 			}
 		}
 	}
+	if err := rProd.Err(); err != nil {
+		rProd.Close()
+		return nil, err
+	}
 	rProd.Close()
 
 	rKat, err := tx.QueryContext(ctx, "SELECT promo_id, kategori_id FROM promo_kategori")
@@ -413,6 +298,10 @@ func ambilPromoAktifCabang(ctx context.Context, tx *sql.Tx, cabangID int) ([]kal
 				list[i].KategoriIDs[kid] = true
 			}
 		}
+	}
+	if err := rKat.Err(); err != nil {
+		rKat.Close()
+		return nil, err
 	}
 	rKat.Close()
 
@@ -466,85 +355,66 @@ func validasiVoucherPOS(ctx context.Context, tx *sql.Tx, kode string, cabangID, 
 	return &p, vID, nil
 }
 
-// gabungAlokasi menjumlahkan diskon per promo dan memvalidasi nominalnya.
-func gabungAlokasi(promo []model.AlokasiPromo) ([]model.AlokasiPromo, int, error) {
-	terpakai := make(map[int]int)
-	voucher := make(map[int]string)
-	var urut []int
-	diskon := 0
-
-	for _, a := range promo {
-		if a.PromoID <= 0 {
-			continue
-		}
-		if a.Diskon <= 0 {
-			return nil, 0, ErrValidasi{Pesan: "Nominal diskon promo harus lebih dari nol"}
-		}
-		if _, ada := terpakai[a.PromoID]; !ada {
-			urut = append(urut, a.PromoID)
-		}
-		terpakai[a.PromoID] += a.Diskon
-		if a.VoucherKode != "" {
-			voucher[a.PromoID] = a.VoucherKode
-		}
-		diskon += a.Diskon
-	}
-
-	var out []model.AlokasiPromo
-	for _, id := range urut {
-		out = append(out, model.AlokasiPromo{
-			PromoID:     id,
-			Diskon:      terpakai[id],
-			VoucherKode: voucher[id],
-		})
-	}
-	return out, diskon, nil
+// batchPoin adalah satu batch poin milik member beserta sisa saldonya.
+type batchPoin struct {
+	ID   int
+	Sisa int
 }
 
-// tukarPoin mengonsumsi saldo poin member memakai FEFO dan mengembalikan jumlah
-// poin yang benar-benar terpakai.
-func tukarPoin(ctx context.Context, tx *sql.Tx, memberID, jumlah int) (int, error) {
-	if memberID <= 0 || jumlah <= 0 {
-		return 0, nil
-	}
-
+// kunciBatchPoin mengambil batch poin aktif milik member dengan urutan FEFO
+// (yang paling dekat kedaluwarsa lebih dulu) dan mengunci barisnya supaya
+// dua transaksi bersamaan tidak memakai poin yang sama.
+func kunciBatchPoin(ctx context.Context, tx *sql.Tx, memberID int) ([]batchPoin, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, sisa
 		FROM poin_member
 		WHERE member_id = ? AND status = 'AKTIF' AND sisa > 0 AND kadaluarsa_at > NOW()
-		ORDER BY kadaluarsa_at ASC
+		ORDER BY kadaluarsa_at ASC, id ASC
+		FOR UPDATE
 	`, memberID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer rows.Close()
 
-	sisaTukar := jumlah
-	typeUpdate := [][2]int{}
+	var out []batchPoin
 	for rows.Next() {
-		var pID, sisa int
-		if err := rows.Scan(&pID, &sisa); err != nil {
-			return 0, err
+		var b batchPoin
+		if err := rows.Scan(&b.ID, &b.Sisa); err != nil {
+			return nil, err
 		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// tukarPoin mengonsumsi saldo poin dari batch yang sudah terkunci memakai FEFO.
+// Mengembalikan jumlah poin yang terpakai beserta alokasi per batch supaya
+// pembatalan transaksi dapat memulihkan saldo pada batch asalnya.
+func tukarPoin(ctx context.Context, tx *sql.Tx, batches []batchPoin, jumlah int) (int, []model.AlokasiPoin, error) {
+	if jumlah <= 0 {
+		return 0, nil, nil
+	}
+
+	sisaTukar := jumlah
+	var alokasi []model.AlokasiPoin
+	for _, b := range batches {
 		if sisaTukar <= 0 {
 			break
 		}
-		potong := sisa
+		potong := b.Sisa
 		if potong > sisaTukar {
 			potong = sisaTukar
 		}
-		typeUpdate = append(typeUpdate, [2]int{pID, sisa - potong})
+		if potong <= 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE poin_member SET sisa = sisa - ? WHERE id = ?", potong, b.ID); err != nil {
+			return 0, nil, err
+		}
+		alokasi = append(alokasi, model.AlokasiPoin{PoinID: b.ID, Jumlah: potong})
 		sisaTukar -= potong
 	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	rows.Close()
-
-	for _, u := range typeUpdate {
-		if _, err := tx.ExecContext(ctx, "UPDATE poin_member SET sisa = ? WHERE id = ?", u[1], u[0]); err != nil {
-			return 0, err
-		}
-	}
-	return jumlah - sisaTukar, nil
+	return jumlah - sisaTukar, alokasi, nil
 }

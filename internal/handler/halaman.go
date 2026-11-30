@@ -36,8 +36,11 @@ func (h *HalamanHandler) ambilKasirData(r *http.Request, u model.User) model.Kas
 	}
 }
 
-func (h *HalamanHandler) ambilMemberData(r *http.Request, u model.User) model.MemberPortalData {
-	mbr, _ := h.Repo.MemberByEmail(r.Context(), u.Email)
+func (h *HalamanHandler) ambilMemberData(r *http.Request, u model.User) (model.MemberPortalData, error) {
+	mbr, err := h.Repo.MemberByEmail(r.Context(), u.Email)
+	if err != nil {
+		return model.MemberPortalData{}, err
+	}
 	poinAktif, batchPoin, _ := h.Repo.PoinByMemberID(r.Context(), mbr.ID)
 	riwayat, _ := h.Repo.TransaksiByMemberID(r.Context(), mbr.ID)
 
@@ -54,7 +57,7 @@ func (h *HalamanHandler) ambilMemberData(r *http.Request, u model.User) model.Me
 		SisaMenujuGold: sisaGold,
 		BatchPoin:      batchPoin,
 		Riwayat:        riwayat,
-	}
+	}, nil
 }
 
 func (h *HalamanHandler) Home(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +76,11 @@ func (h *HalamanHandler) Home(w http.ResponseWriter, r *http.Request) {
 
 	// 2. Jika MEMBER yang login
 	if u.Role == "MEMBER" {
-		md := h.ambilMemberData(r, u)
+		md, err := h.ambilMemberData(r, u)
+		if err != nil {
+			h.tampilMemberTanpaKartu(w, r, u)
+			return
+		}
 		data := model.RingkasanData{
 			User:       u,
 			MemberData: md,
@@ -110,20 +117,40 @@ func (h *HalamanHandler) KasirRiwayat(w http.ResponseWriter, r *http.Request) {
 // MemberPoin menampilkan detail saldo poin aktif & riwayat masa berlaku FEFO 6 bulan
 func (h *HalamanHandler) MemberPoin(w http.ResponseWriter, r *http.Request) {
 	u, _ := middleware.UserDari(r.Context())
-	md := h.ambilMemberData(r, u)
+	md, err := h.ambilMemberData(r, u)
+	if err != nil {
+		h.tampilMemberTanpaKartu(w, r, u)
+		return
+	}
 	h.View.Tampil(w, "member_poin.html", md)
 }
 
 // MemberRiwayat menampilkan histori lengkap belanja member di seluruh cabang
 func (h *HalamanHandler) MemberRiwayat(w http.ResponseWriter, r *http.Request) {
 	u, _ := middleware.UserDari(r.Context())
-	md := h.ambilMemberData(r, u)
+	md, err := h.ambilMemberData(r, u)
+	if err != nil {
+		h.tampilMemberTanpaKartu(w, r, u)
+		return
+	}
 	h.View.Tampil(w, "member_riwayat.html", md)
+}
+
+// tampilMemberTanpaKartu memberi tahu akun MEMBER yang belum terikat ke kartu
+// member. Data member lain tidak boleh ditampilkan pada kondisi ini.
+func (h *HalamanHandler) tampilMemberTanpaKartu(w http.ResponseWriter, r *http.Request, u model.User) {
+	http.Error(w, "Kartu member untuk akun ini belum terdaftar. Silakan hubungi admin kedai.", http.StatusNotFound)
 }
 
 // TransaksiKasir menangani proses penjualan oleh Kasir
 func (h *HalamanHandler) SimpanTransaksi(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
+		// ParseMultipartForm sekaligus menangani bodies urlencoded (form browser)
+		// dan multipart (klien non-browser).
+		if err := r.ParseMultipartForm(8 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+			http.Error(w, "Data transaksi tidak valid", http.StatusBadRequest)
+			return
+		}
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "Data transaksi tidak valid", http.StatusBadRequest)
 			return
@@ -131,15 +158,22 @@ func (h *HalamanHandler) SimpanTransaksi(w http.ResponseWriter, r *http.Request)
 
 		cabangID, _ := strconv.Atoi(r.FormValue("cabang_id"))
 		memberID, _ := strconv.Atoi(r.FormValue("member_id"))
-		subtotal, _ := strconv.Atoi(r.FormValue("subtotal"))
 		poinTukar, _ := strconv.Atoi(r.FormValue("poin_ditukar"))
-		poinDapat, _ := strconv.Atoi(r.FormValue("poin_diperoleh"))
 		kodeVoucher := strings.TrimSpace(r.FormValue("kode_voucher"))
 
 		items := bacaItemBelanja(r.Form)
 
-		if cabangID <= 0 || (len(items) == 0 && subtotal <= 0) {
+		// Subtotal, diskon, dan poin yang diperoleh TIDAK boleh berasal dari
+		// form. Server menghitungnya sendiri dari produk, promo, dan saldo poin.
+		if cabangID <= 0 || len(items) == 0 {
 			http.Error(w, "Data transaksi tidak valid: pilih cabang dan minimal 1 produk", http.StatusBadRequest)
+			return
+		}
+
+		// Kasir yang ditugaskan ke satu cabang hanya boleh bertransaksi
+		// di cabang tersebut.
+		if u, ok := middleware.UserDari(r.Context()); ok && u.CabangID > 0 && u.CabangID != cabangID {
+			http.Error(w, "Anda hanya dapat bertransaksi di cabang yang ditugaskan", http.StatusForbidden)
 			return
 		}
 
@@ -148,10 +182,7 @@ func (h *HalamanHandler) SimpanTransaksi(w http.ResponseWriter, r *http.Request)
 			MemberID:      memberID,
 			VoucherKode:   kodeVoucher,
 			PoinDigunakan: poinTukar,
-			Subtotal:      subtotal,
-			PoinDiperoleh: poinDapat,
 			Items:         items,
-			Promo:         bacaAlokasiPromo(r.Form),
 		}
 
 		if err := h.Repo.TambahTransaksiKasir(r.Context(), in); err != nil {
@@ -167,6 +198,9 @@ func (h *HalamanHandler) SimpanTransaksi(w http.ResponseWriter, r *http.Request)
 	http.Redirect(w, r, "/kasir/riwayat", http.StatusSeeOther)
 }
 
+// bacaItemBelanja membaca produk dan jumlah yang dipilih kasir di keranjang
+// POS. Nama field memakai array implisit: form["produk_id"] dan form["qty"]
+// berisi nilai urut sesuai baris form.
 func bacaItemBelanja(form url.Values) []model.ItemBelanja {
 	pids := form["produk_id"]
 	qtys := form["qty"]
@@ -183,33 +217,6 @@ func bacaItemBelanja(form url.Values) []model.ItemBelanja {
 		if qty > 0 {
 			out = append(out, model.ItemBelanja{ProdukID: pid, Qty: qty})
 		}
-	}
-	return out
-}
-
-// bacaAlokasiPromo membaca promo yang diterapkan kasir. Nama field memakai
-// array implisit: form["promo_id"], form["promo_diskon"], dan form["promo_voucher"]
-// berisi nilai urut sesuai baris form.
-func bacaAlokasiPromo(form url.Values) []model.AlokasiPromo {
-	ids := form["promo_id"]
-	diskons := form["promo_diskon"]
-	vouchers := form["promo_voucher"]
-
-	var out []model.AlokasiPromo
-	for i, v := range ids {
-		promoID, err := strconv.Atoi(v)
-		if err != nil || promoID <= 0 {
-			continue
-		}
-		diskon := 0
-		if i < len(diskons) {
-			diskon, _ = strconv.Atoi(diskons[i])
-		}
-		kode := ""
-		if i < len(vouchers) {
-			kode = strings.TrimSpace(vouchers[i])
-		}
-		out = append(out, model.AlokasiPromo{PromoID: promoID, VoucherKode: kode, Diskon: diskon})
 	}
 	return out
 }

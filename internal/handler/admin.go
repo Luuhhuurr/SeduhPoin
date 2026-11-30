@@ -118,6 +118,17 @@ func (h *AdminHandler) Member(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Nama dan nomor HP member wajib diisi", http.StatusBadRequest)
 				return
 			}
+			if email != "" {
+				dipakai, err := h.Repo.EmailMemberDipakai(r.Context(), email, id)
+				if err != nil {
+					gagal(w, err)
+					return
+				}
+				if dipakai {
+					http.Error(w, "Email tersebut sudah dipakai member lain", http.StatusBadRequest)
+					return
+				}
+			}
 			if err := h.Repo.UbahMember(r.Context(), model.Member{
 				ID:     id,
 				Nama:   nama,
@@ -134,6 +145,17 @@ func (h *AdminHandler) Member(w http.ResponseWriter, r *http.Request) {
 			if nomor == "" || nama == "" || noHP == "" {
 				http.Error(w, "Nomor member, nama, dan nomor HP wajib diisi", http.StatusBadRequest)
 				return
+			}
+			if email != "" {
+				dipakai, err := h.Repo.EmailMemberDipakai(r.Context(), email, 0)
+				if err != nil {
+					gagal(w, err)
+					return
+				}
+				if dipakai {
+					http.Error(w, "Email tersebut sudah dipakai member lain", http.StatusBadRequest)
+					return
+				}
 			}
 			if err := h.Repo.TambahMember(r.Context(), model.Member{
 				Nomor:  nomor,
@@ -212,9 +234,23 @@ func (h *AdminHandler) Promo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		promoID := angka(r.FormValue("id"))
+		kode := strings.ToUpper(strings.TrimSpace(r.FormValue("kode")))
+		if kode == "" {
+			http.Error(w, "Kode promo wajib diisi", http.StatusBadRequest)
+			return
+		}
+		dipakai, err := h.Repo.KodePromoDipakai(r.Context(), kode, promoID)
+		if err != nil {
+			gagal(w, err)
+			return
+		}
+		if dipakai {
+			http.Error(w, "Kode promo tersebut sudah dipakai promo lain", http.StatusBadRequest)
+			return
+		}
 		x := model.Promo{
 			ID:               promoID,
-			Kode:             r.FormValue("kode"),
+			Kode:             kode,
 			Nama:             r.FormValue("nama"),
 			Jenis:            r.FormValue("jenis"),
 			Nilai:            angka(r.FormValue("nilai")),
@@ -235,10 +271,6 @@ func (h *AdminHandler) Promo(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			if r.FormValue("kode") == "" {
-				http.Error(w, "Kode promo wajib diisi", http.StatusBadRequest)
-				return
-			}
 			if e := h.Repo.TambahPromo(r.Context(), x); e != nil {
 				gagal(w, e)
 				return

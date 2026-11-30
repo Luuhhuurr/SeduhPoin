@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 
@@ -119,7 +120,7 @@ func halaman403(nama, role string) string {
     <a href="/" class="btn">☕ Kembali ke Beranda</a>
   </div>
 </body>
-</html>`, nama, roleLabel)
+</html>`, html.EscapeString(nama), html.EscapeString(roleLabel))
 }
 
 // UserDari mengambil data User dari context request.

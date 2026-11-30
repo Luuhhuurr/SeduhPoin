@@ -1,30 +1,24 @@
 package model
 
-// AlokasiPromo adalah satu promo yang diterapkan pada sebuah transaksi
-// beserta nominal rupiah diskon yang benar-benar diserap.
-type AlokasiPromo struct {
-	PromoID     int
-	VoucherKode string
-	Diskon      int
-}
-
 // ItemBelanja adalah satu baris produk dan kuantitas yang dipilih kasir di POS.
 type ItemBelanja struct {
 	ProdukID int
 	Qty      int
 }
 
-// TransaksiInput adalah payload lengkap penyimpanan transaksi kasir POS.
+// AlokasiPoin mencatat batch poin milik member yang dipakai sebuah transaksi
+// sehingga pembatalan dapat memulihkan saldo pada batch asalnya.
+type AlokasiPoin struct {
+	PoinID int
+	Jumlah int
+}
+
+// TransaksiInput adalah payload penyimpanan transaksi kasir POS. Isinya hanya
+// data yang dipilih kasir; seluruh nominal uang dan poin dihitung server.
 type TransaksiInput struct {
 	CabangID      int
 	MemberID      int
-	VoucherID     int
 	VoucherKode   string
 	PoinDigunakan int
-	Subtotal      int
-	TotalDiskon   int
-	TotalBayar    int
-	PoinDiperoleh int
 	Items         []ItemBelanja
-	Promo         []AlokasiPromo
 }

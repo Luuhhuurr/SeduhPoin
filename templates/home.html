@@ -447,18 +447,3 @@
 {{end}}
 
 {{end}}
-
-{{define "promoRow"}}
-<div class="promo-row">
-    <select class="form-control promo-pilih" name="promo_id" onchange="isiDiskonPromo(this)">
-        <option value="0" data-jenis="" data-nilai="0" data-minimal="0">-- Tanpa Promo --</option>
-        {{range .KasirData.Promo}}
-        <option value="{{.ID}}" data-jenis="{{.Jenis}}" data-nilai="{{.Nilai}}" data-minimal="{{.Minimal}}">{{.Kode}}
-        </option>
-        {{end}}
-    </select>
-    <input class="form-control promo-diskon" type="number" name="promo_diskon" min="0" value="0" placeholder="0"
-        oninput="hitungPOS()">
-    <input class="form-control" type="text" name="promo_voucher" placeholder="opsional" autocomplete="off">
-</div>
-{{end}}

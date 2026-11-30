@@ -14,5 +14,8 @@ type User struct {
 	Nama  string
 	Email string
 	Role  string
+	// CabangID membatasi kasir hanya pada satu cabang. Nilai 0 berarti
+	// kasir boleh bertransaksi di semua cabang.
+	CabangID int
 }
 

@@ -12,6 +12,7 @@ CREATE TABLE users (
     email VARCHAR(255) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     role ENUM('ADMIN', 'KASIR', 'MEMBER') NOT NULL DEFAULT 'MEMBER',
+    cabang_id BIGINT UNSIGNED NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -34,6 +35,11 @@ CREATE TABLE cabang (
     updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (id), UNIQUE KEY uk_cabang_kode (kode)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Kasir boleh ditugaskan ke satu cabang (users.cabang_id). Foreign key dibuat
+-- setelah tabel cabang ada.
+ALTER TABLE users
+    ADD CONSTRAINT fk_users_cabang FOREIGN KEY (cabang_id) REFERENCES cabang(id) ON DELETE SET NULL;
 
 CREATE TABLE kategori (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -70,7 +76,8 @@ CREATE TABLE member (
     aktif TINYINT(1) NOT NULL DEFAULT 1,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (id), UNIQUE KEY uk_member_nomor (nomor_member), UNIQUE KEY uk_member_hp (no_hp)
+    PRIMARY KEY (id), UNIQUE KEY uk_member_nomor (nomor_member), UNIQUE KEY uk_member_hp (no_hp),
+    UNIQUE KEY uk_member_email (email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- PROMO DAN VOUCHER
@@ -192,6 +199,21 @@ CREATE TABLE transaksi_promo (
     KEY idx_trxpromo_promo (promo_id),
     CONSTRAINT fk_trxpromo_transaksi FOREIGN KEY (transaksi_id) REFERENCES transaksi(id) ON DELETE CASCADE,
     CONSTRAINT fk_trxpromo_promo FOREIGN KEY (promo_id) REFERENCES promo(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Ledger alokasi poin: batch poin mana yang dipakai sebuah transaksi.
+-- Dipakai untuk memulihkan saldo pada batch asalnya saat transaksi dibatalkan.
+CREATE TABLE transaksi_poin (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    transaksi_id BIGINT UNSIGNED NOT NULL,
+    poin_id BIGINT UNSIGNED NOT NULL,
+    jumlah INT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_transaksi_poin (transaksi_id, poin_id),
+    KEY idx_trxpoin_poin (poin_id),
+    CONSTRAINT fk_trxpoin_transaksi FOREIGN KEY (transaksi_id) REFERENCES transaksi(id) ON DELETE CASCADE,
+    CONSTRAINT fk_trxpoin_poin FOREIGN KEY (poin_id) REFERENCES poin_member(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Index untuk query pertumbuhan member per bulan pada Laporan Analitik

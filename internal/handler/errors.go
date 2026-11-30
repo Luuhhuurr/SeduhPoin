@@ -13,8 +13,8 @@ func gagal(w http.ResponseWriter, err error) {
 		http.Error(w, "Data tidak ditemukan", http.StatusNotFound)
 		return
 	}
+	// Rincian penyebab disimpan di log server, bukan dikirim ke browser,
+	// supaya detail internal (SQL, koneksi) tidak bocor ke pengguna.
 	log.Printf("error: %v", err)
-	// Aplikasi ini dipakai di lingkungan lokal XAMPP; tampilkan penyebabnya
-	// agar kesalahan koneksi/schema dapat langsung diperbaiki.
-	http.Error(w, "SeduhPoin mengalami kendala: "+err.Error(), http.StatusInternalServerError)
+	http.Error(w, "Terjadi kesalahan pada server. Silakan coba lagi.", http.StatusInternalServerError)
 }

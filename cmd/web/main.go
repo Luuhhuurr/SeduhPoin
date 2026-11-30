@@ -44,6 +44,7 @@ func main() {
 		Svc:          authSvc,
 		View:         view,
 		CookieSecure: cfg.CookieSecure,
+		Limiter:      handler.NewLimitLogin(),
 	}
 
 	authMw := &middleware.Auth{Svc: authSvc}

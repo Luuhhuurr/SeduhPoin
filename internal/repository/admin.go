@@ -78,6 +78,25 @@ func (r *AdminRepo) ToggleMember(ctx context.Context, id int) error {
 	return e
 }
 
+// EmailMemberDipakai memberi tahu apakah email tersebut sudah dipakai member
+// lain. Email wajib unik supaya binding akun login ke kartu member tidak ambigu.
+func (r *AdminRepo) EmailMemberDipakai(ctx context.Context, email string, kecualiID int) (bool, error) {
+	var n int
+	err := r.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM member WHERE email = ? AND id <> ?
+	`, email, kecualiID).Scan(&n)
+	return n > 0, err
+}
+
+// KodePromoDipakai memberi tahu apakah kode promo tersebut sudah dipakai promo lain.
+func (r *AdminRepo) KodePromoDipakai(ctx context.Context, kode string, kecualiID int) (bool, error) {
+	var n int
+	err := r.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM promo WHERE kode = ? AND id <> ?
+	`, kode, kecualiID).Scan(&n)
+	return n > 0, err
+}
+
 func (r *AdminRepo) Promo(ctx context.Context) ([]model.Promo, error) {
 	rows, e := r.DB.QueryContext(ctx, `
 		SELECT id, kode, nama, jenis, nilai, minimal_belanja, COALESCE(maksimal_pemakaian,0), terpakai,
@@ -110,6 +129,11 @@ func (r *AdminRepo) Promo(ctx context.Context) ([]model.Promo, error) {
 				}
 			}
 		}
+		if err := r2.Err(); err != nil {
+			return nil, err
+		}
+	} else {
+		return nil, err
 	}
 	if r3, err := r.DB.QueryContext(ctx, "SELECT promo_id, kategori_id FROM promo_kategori"); err == nil {
 		defer r3.Close()
@@ -121,6 +145,11 @@ func (r *AdminRepo) Promo(ctx context.Context) ([]model.Promo, error) {
 				}
 			}
 		}
+		if err := r3.Err(); err != nil {
+			return nil, err
+		}
+	} else {
+		return nil, err
 	}
 	if r4, err := r.DB.QueryContext(ctx, "SELECT promo_id, cabang_id FROM promo_cabang"); err == nil {
 		defer r4.Close()
@@ -132,6 +161,11 @@ func (r *AdminRepo) Promo(ctx context.Context) ([]model.Promo, error) {
 				}
 			}
 		}
+		if err := r4.Err(); err != nil {
+			return nil, err
+		}
+	} else {
+		return nil, err
 	}
 	return out, nil
 }
@@ -178,10 +212,10 @@ func (r *AdminRepo) UbahPromo(ctx context.Context, x model.Promo) error {
 		return e
 	}
 	_, e = tx.ExecContext(ctx, `
-		UPDATE promo 
-		SET nama=?, jenis=?, nilai=?, minimal_belanja=?, maksimal_pemakaian=?, mulai=?, berakhir=?, mulai_jam=?, berakhir_jam=? 
+		UPDATE promo
+		SET kode=?, nama=?, jenis=?, nilai=?, minimal_belanja=?, maksimal_pemakaian=?, mulai=?, berakhir=?, mulai_jam=?, berakhir_jam=?
 		WHERE id=?
-	`, x.Nama, x.Jenis, x.Nilai, x.Minimal, x.Maksimal, x.Mulai, x.Berakhir, nullString(x.MulaiJam), nullString(x.BerakhirJam), x.ID)
+	`, x.Kode, x.Nama, x.Jenis, x.Nilai, x.Minimal, x.Maksimal, x.Mulai, x.Berakhir, nullString(x.MulaiJam), nullString(x.BerakhirJam), x.ID)
 	if e != nil {
 		tx.Rollback()
 		return e
@@ -271,25 +305,21 @@ func (r *AdminRepo) Ringkasan(ctx context.Context) (model.RingkasanData, error) 
 	return out, nil
 }
 
-// MemberByEmail mencari data member berdasarkan email pengguna login
+// MemberByEmail mencari data member berdasarkan email pengguna login.
+// Akun yang belum terikat ke kartu member menghasilkan model.ErrNotFound
+// supaya tidak ada member lain yang data loyalitasnya ikut terbaca.
 func (r *AdminRepo) MemberByEmail(ctx context.Context, email string) (model.Member, error) {
 	var x model.Member
 	err := r.DB.QueryRowContext(ctx, `
 		SELECT id, nomor_member, nama, no_hp, COALESCE(email,''), COALESCE(alamat,''), tingkat, total_belanja_3_bulan, aktif, created_at
 		FROM member
-		WHERE email = ? OR no_hp = ?
+		WHERE email = ?
 		LIMIT 1
-	`, email, email).Scan(&x.ID, &x.Nomor, &x.Nama, &x.NoHP, &x.Email, &x.Alamat, &x.Tingkat, &x.Total, &x.Aktif, &x.CreatedAt)
+	`, email).Scan(&x.ID, &x.Nomor, &x.Nama, &x.NoHP, &x.Email, &x.Alamat, &x.Tingkat, &x.Total, &x.Aktif, &x.CreatedAt)
 
 	if errors.Is(err, sql.ErrNoRows) {
-		// Fallback ke member pertama jika belum ada binding spesifik
-		err = r.DB.QueryRowContext(ctx, `
-			SELECT id, nomor_member, nama, no_hp, COALESCE(email,''), COALESCE(alamat,''), tingkat, total_belanja_3_bulan, aktif, created_at
-			FROM member
-			ORDER BY id ASC LIMIT 1
-		`).Scan(&x.ID, &x.Nomor, &x.Nama, &x.NoHP, &x.Email, &x.Alamat, &x.Tingkat, &x.Total, &x.Aktif, &x.CreatedAt)
+		return x, model.ErrNotFound
 	}
-
 	return x, err
 }
 

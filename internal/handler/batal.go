@@ -16,7 +16,7 @@ func (h *HalamanHandler) BatalTransaksi(w http.ResponseWriter, r *http.Request) 
 
 	err = h.Repo.BatalkanTransaksi(r.Context(), transaksiID)
 	if err != nil {
-		http.Error(w, "Gagal membatalkan transaksi: "+err.Error(), http.StatusInternalServerError)
+		gagal(w, err)
 		return
 	}
 

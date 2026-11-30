@@ -90,15 +90,14 @@ ORDER BY kadaluarsa_at ASC, id ASC`, memberID)
 }
 
 // MemberIDByEmail dipakai agar peran MEMBER hanya bisa melihat datanya sendiri.
-// Cocokkan email atau no_hp, lalu fallback ke member pertama jika belum ada binding.
+// Akun yang belum terikat ke kartu member TIDAK boleh jatuh ke member lain.
 func (r *MemberTierRepo) MemberIDByEmail(ctx context.Context, email string) (int, error) {
 	var id int
 	err := r.DB.QueryRowContext(ctx,
-		`SELECT id FROM member WHERE (email = ? OR no_hp = ?) AND aktif = 1 LIMIT 1`,
-		email, email).Scan(&id)
+		`SELECT id FROM member WHERE email = ? AND aktif = 1 LIMIT 1`,
+		email).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = r.DB.QueryRowContext(ctx,
-			`SELECT id FROM member WHERE aktif = 1 ORDER BY id ASC LIMIT 1`).Scan(&id)
+		return 0, model.ErrNotFound
 	}
 	return id, err
 }
