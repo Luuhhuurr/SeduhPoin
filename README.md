@@ -326,7 +326,7 @@ Seluruh fitur fondasi arsitektur, modul autentikasi & RBAC, serta **Lingkup 1 da
 #### 2. Lingkup 2 — Pengaturan Promo dan Voucher (Selesai ✅)
 - **Pengaturan Promo Multi-Kondisi (`/promo`)**:
   - 4 jenis promo: Diskon Persentase Produk, Potongan Min. Belanja, Buy 2 Get 1 Kategori, dan Promo Berbasis Voucher.
-  - Batasan fleksibel: Rentang tanggal berlaku, jam operasional tertentu (*happy hour*), dan seleksi target cabang maupun item produk/kategori.
+  - Batasan fleksibel: Rentang tanggal berlaku, jam operasional tertentu (*happy hour*), dan seleksi target cabang maupun item produk/kategori. Satu promo dapat menyasar banyak produk, banyak kategori, dan banyak cabang sekaligus (form memakai daftar pilihan, bukan satu target tunggal).
 - **Kupon Voucher Berkode (`/voucher`)**:
   - Penerbitan kode voucher eksklusif dengan pembatasan kuota klaim maksimal.
 
@@ -346,7 +346,7 @@ Seluruh fitur fondasi arsitektur, modul autentikasi & RBAC, serta **Lingkup 1 da
 
 #### 4. Lingkup 6 — Laporan Analitik (Luhur)
 - **Halaman Laporan (`/laporan`)**: Khusus peran **Admin/Pemilik** (Kasir & Member mendapat `403 Forbidden`).
-  - **4 KPI Ringkasan**: Total Biaya Realisasi Promo, Total Poin Aktif Beredar, Nilai Rupiah Liabilitas Poin (1 poin = Rp1.000), dan Total Member Terdaftar.
+  - **4 KPI Ringkasan**: Total Biaya Realisasi Promo, Total Poin Aktif Beredar, Nilai Rupiah Liabilitas Poin (1 poin = Rp1.000), dan Total Member Aktif.
   - **Filter**: gabungan **cabang** dan **periode** (bulan `YYYY-MM`). Kedua filter bersifat opsional dan dapat dikombinasikan.
   - **Export CSV**: tombol unduh per laporan — `GET /laporan/export.csv?jenis=promo|poin|member` (mengikuti filter aktif). File memakai BOM UTF-8 agar Excel Indonesia membaca karakter dengan benar.
   - **Cetak**: tombol `window.print()` dengan aturan `@media print` yang menyembunyikan sidebar, header, dan bar filter.
@@ -426,7 +426,7 @@ Agar pengembangan sistem berjalan lancar dan terstruktur, berikut urutan keterga
      - **Batas maksimal penukaran:** Paling banyak **50% dari total belanja** setelah potongan promo.
      - **Metode FEFO (First Expired First Out):** Ambil poin terdekat yang akan kedaluwarsa (`ORDER BY kadaluarsa_at ASC`). Potong kolom `sisa` pada tabel `poin_member`. Simpan jumlah poin yang ditukar pada kolom `poin_digunakan` di tabel `transaksi`.
   5. **Perolehan Poin Baru**:
-     - Dihitung dari `total_bayar` akhir: `floor(total_bayar / 10000) * 1 poin`.
+     - Dihitung dari total belanja **setelah potongan promo** (`TotalSetelahPromo`): `floor(TotalSetelahPromo / 10000) * 1 poin`.
      - **Multiplier Tier Gold:** Jika status member adalah `GOLD`, kalikan perolehan poin dengan **1,5x** (contoh: belanja Rp100.000 $\rightarrow$ Silver dapat 10 poin, Gold dapat 15 poin).
      - Terbitkan baris poin baru ke `poin_member` dengan masa kedaluwarsa **6 bulan**:
        `INSERT INTO poin_member (member_id, transaksi_id, jumlah, sisa, diperoleh_at, kadaluarsa_at, status) VALUES (?, ?, ?, ?, NOW(), NOW() + INTERVAL 6 MONTH, 'AKTIF')`.
@@ -495,6 +495,7 @@ Agar pengembangan sistem berjalan lancar dan terstruktur, berikut urutan keterga
        - Jika akumulasi belanja 3 bulan $<$ **Rp1.500.000** $\rightarrow$ Status member adalah **SILVER** (perolehan poin standar 1x).
      - Simpan hasil perhitungan ke tabel member:
        `UPDATE member SET tingkat = ?, total_belanja_3_bulan = ? WHERE id = ?`.
+     - **Catatan:** setiap kali ada transaksi baru (penjualan di POS atau pembatalan), akumulasi belanja 3 bulan ikut disegarkan dan member otomatis **dinaikkan** ke GOLD begitu akumulasi mencapai batas. Penurunan tingkat tetap dilakukan lewat tombol evaluasi di halaman `/member/tier`, supaya keputusan penurunan ada di tangan admin.
 
 ---
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/bilaaah/SeduhPoin/internal/kalkulasi"
@@ -36,7 +37,10 @@ func (r *AdminRepo) TambahTransaksiKasir(ctx context.Context, in model.Transaksi
 // penukaran poin FEFO (maks 50%), pengurangan stok, penyimpanan transaksi_item,
 // pencatatan ledger transaksi_promo, dan penerbitan poin baru (Gold 1.5x, 6 bulan).
 func (r *AdminRepo) prosesTransaksiPOS(ctx context.Context, in model.TransaksiInput) error {
-	// Gabungkan item dengan produk_id yang sama
+	// Gabungkan item dengan produk_id yang sama.
+	// Urutan produk diurutkan menaik supaya semua transaksi mengunci baris
+	// produk dalam urutan yang sama. Kalau urutannya mengikuti form kasir,
+	// dua kasir yang menjual produk sama dengan urutan berbeda bisa deadlock.
 	urutID := []int{}
 	qtyPerProduk := make(map[int]int)
 	for _, it := range in.Items {
@@ -51,6 +55,7 @@ func (r *AdminRepo) prosesTransaksiPOS(ctx context.Context, in model.TransaksiIn
 	if len(urutID) == 0 {
 		return ErrValidasi{Pesan: "Pilih minimal 1 produk dengan jumlah lebih dari 0"}
 	}
+	sort.Ints(urutID)
 
 	tx, err := r.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -193,17 +198,37 @@ func (r *AdminRepo) prosesTransaksiPOS(ctx context.Context, in model.TransaksiIn
 		`, transaksiID, p.PromoID, p.Jenis, p.Diskon); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE promo SET terpakai = terpakai + 1 WHERE id = ?
-		`, p.PromoID); err != nil {
+		// Increment bersifat kondisional: kalau kuota promo sudah habis
+		// (mis. dipakai kasir lain di detik yang sama), transaksi ini
+		// dibatalkan supaya kuota tidak pernah terlampaui.
+		res, err := tx.ExecContext(ctx, `
+			UPDATE promo SET terpakai = terpakai + 1
+			WHERE id = ? AND (COALESCE(maksimal_pemakaian, 0) = 0 OR terpakai < maksimal_pemakaian)
+		`, p.PromoID)
+		if err != nil {
 			return err
+		}
+		terpakai, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if terpakai == 0 {
+			return ErrValidasi{Pesan: fmt.Sprintf("Kuota promo #%d sudah habis", p.PromoID)}
 		}
 	}
 	if voucherID > 0 && hasil.DiskonTransaksi > 0 {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE voucher SET terpakai = terpakai + 1 WHERE id = ?
-		`, voucherID); err != nil {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE voucher SET terpakai = terpakai + 1 WHERE id = ? AND terpakai < kuota
+		`, voucherID)
+		if err != nil {
 			return err
+		}
+		terpakai, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if terpakai == 0 {
+			return ErrValidasi{Pesan: "Kuota pemakaian voucher sudah habis"}
 		}
 	}
 
@@ -226,10 +251,24 @@ func (r *AdminRepo) prosesTransaksiPOS(ctx context.Context, in model.TransaksiIn
 		}
 	}
 
+	// 12. Perbarui akumulasi belanja 3 bulan & tingkat member, supaya tier
+	//     selalu mencerminkan transaksi terbaru (bukan hanya hasil evaluasi manual).
+	//     Naik ke GOLD otomatis saat akumulasi mencapai batas, tapi member GOLD
+	//     tidak otomatis turun ke SILVER: penurunan tier dilakukan lewat fitur
+	//     evaluasi (/member/tier), sesuai pembagian tanggung jawab Lingkup 5.
+	if in.MemberID > 0 {
+		if _, err := tx.ExecContext(ctx, sqlPerbaruiTierMember, in.MemberID, in.MemberID); err != nil {
+			return err
+		}
+	}
+
 	return tx.Commit()
 }
 
 func ambilPromoAktifCabang(ctx context.Context, tx *sql.Tx, cabangID int) ([]kalkulasi.Promo, error) {
+	// Baris promo dikunci (FOR UPDATE) supaya dua kasir yang menyimpan
+	// transaksi bersamaan tidak bisa membaca kuota terpakai yang sama lalu
+	// sama-sama memakai promo yang kuotanya tinggal satu.
 	rows, err := tx.QueryContext(ctx, `
 		SELECT p.id, p.kode, p.jenis, p.nilai, p.minimal_belanja
 		FROM promo p
@@ -242,6 +281,8 @@ func ambilPromoAktifCabang(ctx context.Context, tx *sql.Tx, cabangID int) ([]kal
 		      NOT EXISTS (SELECT 1 FROM promo_cabang pc WHERE pc.promo_id = p.id)
 		      OR EXISTS (SELECT 1 FROM promo_cabang pc WHERE pc.promo_id = p.id AND pc.cabang_id = ?)
 		  )
+		ORDER BY p.id
+		FOR UPDATE
 	`, cabangID)
 	if err != nil {
 		return nil, err
@@ -275,10 +316,12 @@ func ambilPromoAktifCabang(ctx context.Context, tx *sql.Tx, cabangID int) ([]kal
 	}
 	for rProd.Next() {
 		var pid, prid int
-		if err := rProd.Scan(&pid, &prid); err == nil {
-			if i, ok := idx[pid]; ok {
-				list[i].ProdukIDs[prid] = true
-			}
+		if err := rProd.Scan(&pid, &prid); err != nil {
+			rProd.Close()
+			return nil, err
+		}
+		if i, ok := idx[pid]; ok {
+			list[i].ProdukIDs[prid] = true
 		}
 	}
 	if err := rProd.Err(); err != nil {
@@ -293,10 +336,12 @@ func ambilPromoAktifCabang(ctx context.Context, tx *sql.Tx, cabangID int) ([]kal
 	}
 	for rKat.Next() {
 		var pid, kid int
-		if err := rKat.Scan(&pid, &kid); err == nil {
-			if i, ok := idx[pid]; ok {
-				list[i].KategoriIDs[kid] = true
-			}
+		if err := rKat.Scan(&pid, &kid); err != nil {
+			rKat.Close()
+			return nil, err
+		}
+		if i, ok := idx[pid]; ok {
+			list[i].KategoriIDs[kid] = true
 		}
 	}
 	if err := rKat.Err(); err != nil {
@@ -351,7 +396,12 @@ func validasiVoucherPOS(ctx context.Context, tx *sql.Tx, kode string, cabangID, 
 	if p.MinimalBelanja > 0 && subtotal < p.MinimalBelanja {
 		return nil, 0, ErrValidasi{Pesan: fmt.Sprintf("Voucher %q membutuhkan minimal belanja Rp%d", kode, p.MinimalBelanja)}
 	}
-	p.Jenis = "VOUCHER"
+	// Voucher harus menunjuk promo bertipe VOUCHER. Kalau tidak, satu promo
+	// bisa mendapat diskon ganda (diskon produk + diskon voucher) dan
+	// ledger hanya mencatat satu baris.
+	if p.Jenis != "VOUCHER" {
+		return nil, 0, ErrValidasi{Pesan: fmt.Sprintf("Kode voucher %q tidak valid untuk promo bertipe %s", kode, p.Jenis)}
+	}
 	return &p, vID, nil
 }
 

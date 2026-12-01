@@ -26,12 +26,16 @@ func (h *AdminHandler) Produk(w http.ResponseWriter, r *http.Request) {
 		}
 		var err error
 		if x.ID > 0 {
-			err = h.Repo.UbahProduk(r.Context(), x)
+			var stokLama *int
+			if v, e := strconv.Atoi(r.FormValue("stok_lama")); e == nil {
+				stokLama = &v
+			}
+			err = h.Repo.UbahProduk(r.Context(), x, stokLama)
 		} else {
 			err = h.Repo.TambahProduk(r.Context(), x)
 		}
 		if err != nil {
-			gagal(w, err)
+			gagalValidasi(w, err)
 			return
 		}
 		http.Redirect(w, r, "/produk", http.StatusSeeOther)

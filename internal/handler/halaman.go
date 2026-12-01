@@ -136,9 +136,13 @@ func (h *HalamanHandler) MemberRiwayat(w http.ResponseWriter, r *http.Request) {
 	h.View.Tampil(w, "member_riwayat.html", md)
 }
 
-// tampilMemberTanpaKartu memberi tahu akun MEMBER yang belum terikat ke kartu
+// tampilMemberTanpaKartu memberi tahu akun yang belum terikat ke kartu
 // member. Data member lain tidak boleh ditampilkan pada kondisi ini.
 func (h *HalamanHandler) tampilMemberTanpaKartu(w http.ResponseWriter, r *http.Request, u model.User) {
+	if u.Role == "ADMIN" {
+		http.Error(w, "Akun admin ini belum terikat ke kartu member, jadi data loyalitas tidak bisa ditampilkan.", http.StatusNotFound)
+		return
+	}
 	http.Error(w, "Kartu member untuk akun ini belum terdaftar. Silakan hubungi admin kedai.", http.StatusNotFound)
 }
 
@@ -186,12 +190,7 @@ func (h *HalamanHandler) SimpanTransaksi(w http.ResponseWriter, r *http.Request)
 		}
 
 		if err := h.Repo.TambahTransaksiKasir(r.Context(), in); err != nil {
-			var validasi repository.ErrValidasi
-			if errors.As(err, &validasi) {
-				http.Error(w, validasi.Error(), http.StatusBadRequest)
-				return
-			}
-			gagal(w, err)
+			gagalValidasi(w, err)
 			return
 		}
 	}

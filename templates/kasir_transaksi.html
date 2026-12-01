@@ -433,7 +433,9 @@ function hitungPOS() {
 
     var poinDapat = 0;
     if (optMbr.value !== "0") {
-        poinDapat = Math.floor(bayar / 10000);
+        // Poin dihitung dari total belanja setelah potongan promo (bukan dari
+        // nominal yang dibayar), sesuai aturan di server.
+        poinDapat = Math.floor(stlhDiskon / 10000);
         if (tingkat === "GOLD") {
             poinDapat = Math.floor(poinDapat * 1.5);
         }

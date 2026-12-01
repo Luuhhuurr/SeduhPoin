@@ -34,14 +34,13 @@ type Member struct {
 }
 
 type Promo struct {
-	ID                                         int
-	Kode, Nama, Jenis                          string
-	Nilai, Minimal, Maksimal, Terpakai         int
-	CabangID, TargetProdukID, TargetKategoriID int
-	CabangIDs, ProdukIDs, KategoriIDs          []int
-	MulaiJam, BerakhirJam                      string
-	Mulai, Berakhir                            time.Time
-	Aktif                                      bool
+	ID                                 int
+	Kode, Nama, Jenis                  string
+	Nilai, Minimal, Maksimal, Terpakai int
+	CabangIDs, ProdukIDs, KategoriIDs  []int
+	MulaiJam, BerakhirJam              string
+	Mulai, Berakhir                    time.Time
+	Aktif                              bool
 }
 
 type Voucher struct {

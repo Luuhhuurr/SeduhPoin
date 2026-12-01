@@ -47,12 +47,39 @@ func (r *AdminRepo) TambahProduk(ctx context.Context, x model.Produk) error {
 	return err
 }
 
-func (r *AdminRepo) UbahProduk(ctx context.Context, x model.Produk) error {
-	res, err := r.DB.ExecContext(ctx, "UPDATE produk SET kategori_id=?,nama=?,harga=?,stok=?,keterangan=?,updated_at=NOW() WHERE id=? AND deleted_at IS NULL", x.KategoriID, x.Nama, x.Harga, x.Stok, x.Keterangan, x.ID)
+// UbahProduk memperbarui data produk. Perubahan stok dijaga secara optimistis:
+// nilai stok yang dilihat admin saat form dibuka harus sama dengan nilai stok
+// di database, kalau tidak maka simpanan ditolak. Tanpa penjaga ini, penjualan
+// kasir yang terjadi di tengah admin membuka form akan hilang tertimpa.
+func (r *AdminRepo) UbahProduk(ctx context.Context, x model.Produk, stokLama *int) error {
+	query := "UPDATE produk SET kategori_id=?,nama=?,harga=?,stok=?,keterangan=?,updated_at=NOW() WHERE id=? AND deleted_at IS NULL"
+	args := []any{x.KategoriID, x.Nama, x.Harga, x.Stok, x.Keterangan, x.ID}
+	if stokLama != nil {
+		query += " AND stok = ?"
+		args = append(args, *stokLama)
+	}
+
+	res, err := r.DB.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
-	return pastikanAdaBaris(res)
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		// Baris ada tapi kondisi stok tidak cocok → stok berubah sejak form dibuka.
+		var ada int
+		if err := r.DB.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM produk WHERE id=? AND deleted_at IS NULL", x.ID).Scan(&ada); err != nil {
+			return err
+		}
+		if ada > 0 {
+			return ErrValidasi{Pesan: "Stok produk berubah sejak form ini dibuka. Muat ulang halaman lalu simpan ulang."}
+		}
+		return model.ErrNotFound
+	}
+	return nil
 }
 
 func (r *AdminRepo) HapusProduk(ctx context.Context, id int) error {

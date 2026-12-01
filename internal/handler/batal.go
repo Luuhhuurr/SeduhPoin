@@ -16,7 +16,7 @@ func (h *HalamanHandler) BatalTransaksi(w http.ResponseWriter, r *http.Request) 
 
 	err = h.Repo.BatalkanTransaksi(r.Context(), transaksiID)
 	if err != nil {
-		gagal(w, err)
+		gagalValidasi(w, err)
 		return
 	}
 

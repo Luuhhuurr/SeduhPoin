@@ -135,7 +135,7 @@ func tulisCSVPoin(cw *csv.Writer, d model.LaporanAnalitik) {
 func tulisCSVMember(cw *csv.Writer, d model.LaporanAnalitik) {
 	cw.Write([]string{"LAPORAN PERKEMBANGAN JUMLAH MEMBER PER TINGKAT"})
 	cw.Write([]string{"Tanggal Ekspor", time.Now().Format("02/01/2006 15:04")})
-	cw.Write([]string{"Total Member", strconv.Itoa(d.TotalMember)})
+	cw.Write([]string{"Total Member Aktif", strconv.Itoa(d.TotalMember)})
 	cw.Write([]string{})
 	cw.Write([]string{"DISTRIBUSI KEANGGOTAAN"})
 	cw.Write([]string{"Tingkat", "Jumlah Member", "Porsi (%)"})

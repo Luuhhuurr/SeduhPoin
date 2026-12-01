@@ -1,5 +1,7 @@
 package kalkulasi
 
+import "sort"
+
 const (
 	NilaiPoin     = 1000  // 1 poin = Rp1.000
 	KelipatanPoin = 10000 // 1 poin per kelipatan Rp10.000
@@ -57,6 +59,44 @@ func minInt(a, b int) int {
 	return b
 }
 
+// jatahB2G1 menyimpan jatah item gratis untuk satu promo BUY2_GET1 pada satu
+// kategori target.
+type jatahB2G1 struct {
+	promo      *Promo
+	kategoriID int
+	sisa       int
+}
+
+// hitungJatahB2G1 menghitung berapa item gratis yang entitle tiap promo
+// BUY2_GET1, dihitung dari total qty per kategori target.
+func hitungJatahB2G1(items []Item, promos []Promo) []jatahB2G1 {
+	qtyKategori := make(map[int]int)
+	for _, it := range items {
+		qtyKategori[it.KategoriID] += it.Qty
+	}
+
+	var out []jatahB2G1
+	for i := range promos {
+		p := &promos[i]
+		if p.Jenis != "BUY2_GET1" {
+			continue
+		}
+		kategori := make([]int, 0, len(p.KategoriIDs))
+		for k, ok := range p.KategoriIDs {
+			if ok {
+				kategori = append(kategori, k)
+			}
+		}
+		sort.Ints(kategori)
+		for _, k := range kategori {
+			if n := qtyKategori[k] / 3; n > 0 {
+				out = append(out, jatahB2G1{promo: p, kategoriID: k, sisa: n})
+			}
+		}
+	}
+	return out
+}
+
 // Hitung menghitung subtotal, diskon promo kombinasi, penukaran poin (maks 50%),
 // total bayar akhir, serta perolehan poin baru (Gold 1.5x).
 // Jika voucher != nil, promo POTONGAN_MIN_BELANJA tidak diterapkan (aturan bentrok).
@@ -76,6 +116,11 @@ func Hitung(items []Item, promos []Promo, voucher *Promo, saldoPoin, poinDiminta
 		pakai[p.ID].Diskon += d
 	}
 
+	// Jatah gratis BUY2_GET1 dihitung per kategori, bukan per baris item,
+	// sehingga 3 item dari kategori sama (mis. 2 Kopi + 1 Americano) tetap
+	// memberi 1 item gratis.
+	jatah := hitungJatahB2G1(items, promos)
+
 	// 1. Subtotal + diskon level produk (BUY2_GET1 & PERSENTASE_PRODUK)
 	for _, it := range items {
 		bruto := it.Harga * it.Qty
@@ -84,15 +129,21 @@ func Hitung(items []Item, promos []Promo, voucher *Promo, saldoPoin, poinDiminta
 		qtyBayar := it.Qty
 
 		// BUY2_GET1: tiap kelipatan 3 item di kategori target, 1 item gratis
-		for _, p := range promos {
-			if p.Jenis == "BUY2_GET1" && p.KategoriIDs[it.KategoriID] {
-				gratis := it.Qty / 3
-				d := gratis * it.Harga
-				diskon += d
-				qtyBayar -= gratis
-				catat(p, d)
-				break
+		for i := range jatah {
+			j := &jatah[i]
+			if j.kategoriID != it.KategoriID || j.sisa <= 0 {
+				continue
 			}
+			gratis := j.sisa
+			if gratis > it.Qty {
+				gratis = it.Qty
+			}
+			j.sisa -= gratis
+			d := gratis * it.Harga
+			diskon += d
+			qtyBayar -= gratis
+			catat(*j.promo, d)
+			break
 		}
 
 		// PERSENTASE_PRODUK: pilih persentase terbesar untuk produk target
@@ -106,17 +157,28 @@ func Hitung(items []Item, promos []Promo, voucher *Promo, saldoPoin, poinDiminta
 		}
 		if terbaik != nil {
 			d := qtyBayar * it.Harga * terbaik.Nilai / 100
+			// Diskon tidak boleh melebihi harga item yang dibayar.
+			if maks := qtyBayar * it.Harga; d > maks {
+				d = maks
+			}
 			diskon += d
 			catat(*terbaik, d)
+		}
+
+		subtotalItem := bruto - diskon
+		if subtotalItem < 0 {
+			subtotalItem = 0
 		}
 
 		hi := HasilItem{
 			Item:         it,
 			DiskonTotal:  diskon,
-			SubtotalItem: bruto - diskon,
+			SubtotalItem: subtotalItem,
 		}
 		if it.Qty > 0 {
-			hi.DiskonSatuan = diskon / it.Qty
+			// Bulatkan ke atas supaya (harga - diskon_satuan) * qty tidak
+			// pernah melebihi subtotal_item yang disimpan.
+			hi.DiskonSatuan = (diskon + it.Qty - 1) / it.Qty
 		}
 		h.Items = append(h.Items, hi)
 		h.DiskonProduk += diskon
@@ -156,8 +218,10 @@ func Hitung(items []Item, promos []Promo, voucher *Promo, saldoPoin, poinDiminta
 	}
 	h.TotalBayar = h.TotalSetelahPromo - h.PotonganPoin
 
-	// 4. Perolehan poin baru: 1 poin per Rp10.000 (Gold 1.5x)
-	poin := h.TotalBayar / KelipatanPoin
+	// 4. Perolehan poin baru: 1 poin per Rp10.000 dari total belanja setelah
+	//    potongan promo (Gold 1.5x). Basisnya bukan total yang dibayar,
+	//    supaya menukar poin tidak ikut mengurangi poin baru yang diperoleh.
+	poin := h.TotalSetelahPromo / KelipatanPoin
 	if tingkat == "GOLD" {
 		poin = poin * 3 / 2
 	}

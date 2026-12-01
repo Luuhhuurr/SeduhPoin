@@ -115,6 +115,25 @@ SET m.total_belanja_3_bulan = COALESCE(t.total, 0),
     m.tingkat = IF(COALESCE(t.total, 0) >= 1500000, 'GOLD', 'SILVER')
 WHERE m.aktif = 1`
 
+// sqlPerbaruiTierMember menyegarkan akumulasi belanja 3 bulan member setelah
+// ada transaksi baru (penjualan atau pembatalan). Tingkat dinaikkan ke GOLD
+// begitu akumulasi mencapai batas, tetapi tidak diturunkan otomatis:
+// penurunan tier dilakukan lewat fitur evaluasi (/member/tier) supaya
+// keputusan penurunan ada di tangan admin, bukan terjadi diam-diam saat
+// ada transaksi.
+const sqlPerbaruiTierMember = `
+UPDATE member m
+LEFT JOIN (
+  SELECT member_id, SUM(total_bayar) AS total
+  FROM transaksi
+  WHERE status = 'SELESAI' AND member_id = ?
+    AND created_at >= NOW() - INTERVAL 3 MONTH
+  GROUP BY member_id
+) t ON t.member_id = m.id
+SET m.total_belanja_3_bulan = COALESCE(t.total, 0),
+    m.tingkat = IF(COALESCE(t.total, 0) >= 1500000, 'GOLD', m.tingkat)
+WHERE m.id = ?`
+
 // EvaluasiSemua menghitung ulang belanja 3 bulan dan tingkat semua member
 // dalam satu statement atomik. Mengembalikan jumlah baris member yang berubah.
 func (r *MemberTierRepo) EvaluasiSemua(ctx context.Context) (int64, error) {

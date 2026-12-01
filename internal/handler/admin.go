@@ -212,6 +212,14 @@ func (h *AdminHandler) TogglePromo(w http.ResponseWriter, r *http.Request) {
 
 func (h *AdminHandler) Promo(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
+		// Target promo boleh banyak (satu promo untuk beberapa produk,
+		// kategori, atau cabang), jadi form dibaca lewat r.Form yang
+		// menyimpan semua nilai untuk satu nama field.
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Data promo tidak valid", http.StatusBadRequest)
+			return
+		}
+
 		// Parsing tanggal (format YYYY-MM-DD atau fallback YYYY-MM-DDTHH:MM)
 		mulaiStr := r.FormValue("mulai")
 		berakhirStr := r.FormValue("berakhir")
@@ -233,6 +241,44 @@ func (h *AdminHandler) Promo(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Data promo atau periode tanggal tidak valid", http.StatusBadRequest)
 			return
 		}
+		jenis := strings.ToUpper(strings.TrimSpace(r.FormValue("jenis")))
+		nilai := angka(r.FormValue("nilai"))
+		produkIDs := bacaTargetID(r.Form["produk_id"])
+		kategoriIDs := bacaTargetID(r.Form["kategori_id"])
+		cabangIDs := bacaTargetID(r.Form["cabang_id"])
+
+		// Validasi per jenis promo: target dan nilai harus sesuai jenisnya,
+		// kalau tidak promo tersimpan tapi tidak pernah berlaku saat POS.
+		switch jenis {
+		case "PERSENTASE_PRODUK":
+			if nilai < 1 || nilai > 100 {
+				http.Error(w, "Persentase diskon produk harus antara 1 sampai 100", http.StatusBadRequest)
+				return
+			}
+			if len(produkIDs) == 0 {
+				http.Error(w, "Promo diskon produk wajib memilih minimal 1 target produk", http.StatusBadRequest)
+				return
+			}
+		case "BUY2_GET1":
+			if len(kategoriIDs) == 0 {
+				http.Error(w, "Promo beli 2 gratis 1 wajib memilih minimal 1 target kategori", http.StatusBadRequest)
+				return
+			}
+		case "POTONGAN_MIN_BELANJA":
+			if nilai <= 0 {
+				http.Error(w, "Nominal potongan harus lebih besar dari 0", http.StatusBadRequest)
+				return
+			}
+		case "VOUCHER":
+			if nilai <= 0 {
+				http.Error(w, "Nominal voucher harus lebih besar dari 0", http.StatusBadRequest)
+				return
+			}
+		default:
+			http.Error(w, "Jenis promo tidak valid", http.StatusBadRequest)
+			return
+		}
+
 		promoID := angka(r.FormValue("id"))
 		kode := strings.ToUpper(strings.TrimSpace(r.FormValue("kode")))
 		if kode == "" {
@@ -249,30 +295,30 @@ func (h *AdminHandler) Promo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		x := model.Promo{
-			ID:               promoID,
-			Kode:             kode,
-			Nama:             r.FormValue("nama"),
-			Jenis:            r.FormValue("jenis"),
-			Nilai:            angka(r.FormValue("nilai")),
-			Minimal:          angka(r.FormValue("minimal")),
-			Maksimal:         angka(r.FormValue("maksimal")),
-			CabangID:         angka(r.FormValue("cabang_id")),
-			TargetProdukID:   angka(r.FormValue("produk_id")),
-			TargetKategoriID: angka(r.FormValue("kategori_id")),
-			MulaiJam:         r.FormValue("mulai_jam"),
-			BerakhirJam:      r.FormValue("berakhir_jam"),
-			Mulai:            a,
-			Berakhir:         b,
+			ID:          promoID,
+			Kode:        kode,
+			Nama:        r.FormValue("nama"),
+			Jenis:       jenis,
+			Nilai:       angka(r.FormValue("nilai")),
+			Minimal:     angka(r.FormValue("minimal")),
+			Maksimal:    angka(r.FormValue("maksimal")),
+			CabangIDs:   cabangIDs,
+			ProdukIDs:   produkIDs,
+			KategoriIDs: kategoriIDs,
+			MulaiJam:    r.FormValue("mulai_jam"),
+			BerakhirJam: r.FormValue("berakhir_jam"),
+			Mulai:       a,
+			Berakhir:    b,
 		}
 
 		if promoID > 0 {
 			if e := h.Repo.UbahPromo(r.Context(), x); e != nil {
-				gagal(w, e)
+				gagalValidasi(w, e)
 				return
 			}
 		} else {
 			if e := h.Repo.TambahPromo(r.Context(), x); e != nil {
-				gagal(w, e)
+				gagalValidasi(w, e)
 				return
 			}
 		}
@@ -309,15 +355,6 @@ func (h *AdminHandler) Promo(w http.ResponseWriter, r *http.Request) {
 		for _, item := range x {
 			if item.ID == editID {
 				editPromo = item
-				if len(item.CabangIDs) > 0 {
-					editPromo.CabangID = item.CabangIDs[0]
-				}
-				if len(item.ProdukIDs) > 0 {
-					editPromo.TargetProdukID = item.ProdukIDs[0]
-				}
-				if len(item.KategoriIDs) > 0 {
-					editPromo.TargetKategoriID = item.KategoriIDs[0]
-				}
 				mode = "edit"
 				break
 			}
@@ -347,7 +384,7 @@ func (h *AdminHandler) Voucher(w http.ResponseWriter, r *http.Request) {
 
 		if voucherID > 0 {
 			if e := h.Repo.UbahVoucher(r.Context(), voucherID, kuota); e != nil {
-				gagal(w, e)
+				gagalValidasi(w, e)
 				return
 			}
 		} else {
@@ -356,7 +393,7 @@ func (h *AdminHandler) Voucher(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if e := h.Repo.TambahVoucher(r.Context(), model.Voucher{PromoID: angka(r.FormValue("promo_id")), Kode: r.FormValue("kode"), Kuota: kuota}); e != nil {
-				gagal(w, e)
+				gagalValidasi(w, e)
 				return
 			}
 		}
@@ -410,3 +447,19 @@ func (h *AdminHandler) HapusVoucher(w http.ResponseWriter, r *http.Request) {
 }
 
 func angka(s string) int { n, _ := strconv.Atoi(s); return n }
+
+// bacaTargetID mengubah daftar nilai form menjadi daftar ID target promo.
+// Nilai yang bukan angka, nol, atau duplikat diabaikan.
+func bacaTargetID(nilai []string) []int {
+	var out []int
+	seen := make(map[int]bool, len(nilai))
+	for _, v := range nilai {
+		id, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}

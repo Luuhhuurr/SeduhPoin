@@ -123,10 +123,11 @@ func (r *AdminRepo) Promo(ctx context.Context) ([]model.Promo, error) {
 		defer r2.Close()
 		for r2.Next() {
 			var pid, prid int
-			if r2.Scan(&pid, &prid) == nil {
-				if i, ok := idx[pid]; ok {
-					out[i].ProdukIDs = append(out[i].ProdukIDs, prid)
-				}
+			if err := r2.Scan(&pid, &prid); err != nil {
+				return nil, err
+			}
+			if i, ok := idx[pid]; ok {
+				out[i].ProdukIDs = append(out[i].ProdukIDs, prid)
 			}
 		}
 		if err := r2.Err(); err != nil {
@@ -139,10 +140,11 @@ func (r *AdminRepo) Promo(ctx context.Context) ([]model.Promo, error) {
 		defer r3.Close()
 		for r3.Next() {
 			var pid, kid int
-			if r3.Scan(&pid, &kid) == nil {
-				if i, ok := idx[pid]; ok {
-					out[i].KategoriIDs = append(out[i].KategoriIDs, kid)
-				}
+			if err := r3.Scan(&pid, &kid); err != nil {
+				return nil, err
+			}
+			if i, ok := idx[pid]; ok {
+				out[i].KategoriIDs = append(out[i].KategoriIDs, kid)
 			}
 		}
 		if err := r3.Err(); err != nil {
@@ -155,10 +157,11 @@ func (r *AdminRepo) Promo(ctx context.Context) ([]model.Promo, error) {
 		defer r4.Close()
 		for r4.Next() {
 			var pid, cid int
-			if r4.Scan(&pid, &cid) == nil {
-				if i, ok := idx[pid]; ok {
-					out[i].CabangIDs = append(out[i].CabangIDs, cid)
-				}
+			if err := r4.Scan(&pid, &cid); err != nil {
+				return nil, err
+			}
+			if i, ok := idx[pid]; ok {
+				out[i].CabangIDs = append(out[i].CabangIDs, cid)
 			}
 		}
 		if err := r4.Err(); err != nil {
@@ -185,25 +188,42 @@ func (r *AdminRepo) TambahPromo(ctx context.Context, x model.Promo) error {
 		tx.Rollback()
 		return e
 	}
-	if x.CabangID > 0 {
-		if _, e = tx.ExecContext(ctx, "INSERT INTO promo_cabang(promo_id,cabang_id) VALUES(?,?)", id, x.CabangID); e != nil {
-			tx.Rollback()
-			return e
-		}
-	}
-	if x.TargetProdukID > 0 {
-		if _, e = tx.ExecContext(ctx, "INSERT INTO promo_produk(promo_id,produk_id) VALUES(?,?)", id, x.TargetProdukID); e != nil {
-			tx.Rollback()
-			return e
-		}
-	}
-	if x.TargetKategoriID > 0 {
-		if _, e = tx.ExecContext(ctx, "INSERT INTO promo_kategori(promo_id,kategori_id) VALUES(?,?)", id, x.TargetKategoriID); e != nil {
-			tx.Rollback()
-			return e
-		}
+	if e := sisipkanTargetPromo(ctx, tx, id, x); e != nil {
+		tx.Rollback()
+		return e
 	}
 	return tx.Commit()
+}
+
+// sisipkanTargetPromo menulis seluruh target produk, kategori, dan cabang
+// sebuah promo. Relasi target bersifat banyak-ke-banyak, jadi satu promo
+// bisa berlaku untuk beberapa produk, kategori, atau cabang sekaligus.
+func sisipkanTargetPromo(ctx context.Context, tx *sql.Tx, promoID int64, x model.Promo) error {
+	for _, id := range x.CabangIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO promo_cabang(promo_id,cabang_id) VALUES(?,?)", promoID, id); err != nil {
+			return err
+		}
+	}
+	for _, id := range x.ProdukIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO promo_produk(promo_id,produk_id) VALUES(?,?)", promoID, id); err != nil {
+			return err
+		}
+	}
+	for _, id := range x.KategoriIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO promo_kategori(promo_id,kategori_id) VALUES(?,?)", promoID, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *AdminRepo) UbahPromo(ctx context.Context, x model.Promo) error {
@@ -221,31 +241,22 @@ func (r *AdminRepo) UbahPromo(ctx context.Context, x model.Promo) error {
 		return e
 	}
 
-	// Update relasi cabang jika ditentukan atau direset
-	_, _ = tx.ExecContext(ctx, "DELETE FROM promo_cabang WHERE promo_id=?", x.ID)
-	if x.CabangID > 0 {
-		if _, e = tx.ExecContext(ctx, "INSERT INTO promo_cabang(promo_id,cabang_id) VALUES(?,?)", x.ID, x.CabangID); e != nil {
+	// Target promo ditulis ulang penuh: daftar lama dihapus, lalu seluruh
+	// target yang dipilih dari form disimpan kembali. Menjalankan form edit
+	// tanpa menyentuh daftar target tidak boleh membuat target lama hilang.
+	for _, hapus := range []string{
+		"DELETE FROM promo_cabang WHERE promo_id=?",
+		"DELETE FROM promo_produk WHERE promo_id=?",
+		"DELETE FROM promo_kategori WHERE promo_id=?",
+	} {
+		if _, e = tx.ExecContext(ctx, hapus, x.ID); e != nil {
 			tx.Rollback()
 			return e
 		}
 	}
-
-	// Update relasi produk
-	_, _ = tx.ExecContext(ctx, "DELETE FROM promo_produk WHERE promo_id=?", x.ID)
-	if x.TargetProdukID > 0 {
-		if _, e = tx.ExecContext(ctx, "INSERT INTO promo_produk(promo_id,produk_id) VALUES(?,?)", x.ID, x.TargetProdukID); e != nil {
-			tx.Rollback()
-			return e
-		}
-	}
-
-	// Update relasi kategori
-	_, _ = tx.ExecContext(ctx, "DELETE FROM promo_kategori WHERE promo_id=?", x.ID)
-	if x.TargetKategoriID > 0 {
-		if _, e = tx.ExecContext(ctx, "INSERT INTO promo_kategori(promo_id,kategori_id) VALUES(?,?)", x.ID, x.TargetKategoriID); e != nil {
-			tx.Rollback()
-			return e
-		}
+	if e := sisipkanTargetPromo(ctx, tx, int64(x.ID), x); e != nil {
+		tx.Rollback()
+		return e
 	}
 
 	return tx.Commit()
@@ -280,7 +291,20 @@ func (r *AdminRepo) Voucher(ctx context.Context) ([]model.Voucher, error) {
 	return out, rows.Err()
 }
 
+// TambahVoucher membuat voucher untuk promo bertipe VOUCHER. Promo lain
+// ditolak supaya kode voucher tidak memberi diskon ganda di POS.
 func (r *AdminRepo) TambahVoucher(ctx context.Context, x model.Voucher) error {
+	var jenis string
+	err := r.DB.QueryRowContext(ctx, "SELECT jenis FROM promo WHERE id = ?", x.PromoID).Scan(&jenis)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrValidasi{Pesan: "Promo voucher tidak ditemukan"}
+	}
+	if err != nil {
+		return err
+	}
+	if jenis != "VOUCHER" {
+		return ErrValidasi{Pesan: "Voucher hanya bisa dibuat untuk promo bertipe VOUCHER"}
+	}
 	_, e := r.DB.ExecContext(ctx, "INSERT INTO voucher(promo_id,kode,kuota) VALUES(?,?,?)", x.PromoID, x.Kode, x.Kuota)
 	return e
 }
@@ -297,11 +321,27 @@ func (r *AdminRepo) HapusVoucher(ctx context.Context, id int) error {
 
 func (r *AdminRepo) Ringkasan(ctx context.Context) (model.RingkasanData, error) {
 	var out model.RingkasanData
-	_ = r.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM produk WHERE deleted_at IS NULL").Scan(&out.TotalProduk)
-	_ = r.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM cabang WHERE aktif = 1").Scan(&out.TotalCabang)
-	_ = r.DB.QueryRowContext(ctx, "SELECT COUNT(*), COALESCE(SUM(tingkat='GOLD'),0), COALESCE(SUM(tingkat='SILVER'),0) FROM member").Scan(&out.TotalMember, &out.MemberGold, &out.MemberSilver)
-	_ = r.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM promo WHERE aktif = 1").Scan(&out.TotalPromo)
-	_ = r.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM voucher").Scan(&out.TotalVoucher)
+	q := []struct {
+		sql string
+		dst any
+	}{
+		{"SELECT COUNT(*) FROM produk WHERE deleted_at IS NULL", &out.TotalProduk},
+		{"SELECT COUNT(*) FROM cabang WHERE aktif = 1", &out.TotalCabang},
+		{"SELECT COUNT(*) FROM member", &out.TotalMember},
+		{"SELECT COUNT(*) FROM promo WHERE aktif = 1", &out.TotalPromo},
+		{"SELECT COUNT(*) FROM voucher", &out.TotalVoucher},
+	}
+	for _, item := range q {
+		if err := r.DB.QueryRowContext(ctx, item.sql).Scan(item.dst); err != nil {
+			return out, err
+		}
+	}
+	if err := r.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(tingkat='GOLD'),0), COALESCE(SUM(tingkat='SILVER'),0)
+		FROM member
+	`).Scan(&out.MemberGold, &out.MemberSilver); err != nil {
+		return out, err
+	}
 	return out, nil
 }
 
@@ -326,7 +366,8 @@ func (r *AdminRepo) MemberByEmail(ctx context.Context, email string) (model.Memb
 // PoinByMemberID mengambil rincian saldo poin aktif dan batch FEFO
 func (r *AdminRepo) PoinByMemberID(ctx context.Context, memberID int) (int, []model.PoinDetail, error) {
 	rows, err := r.DB.QueryContext(ctx, `
-		SELECT id, member_id, jumlah, sisa, diperoleh_at, kadaluarsa_at, status
+		SELECT id, member_id, jumlah, sisa, diperoleh_at, kadaluarsa_at, status,
+		       (status = 'AKTIF' AND sisa > 0 AND kadaluarsa_at > NOW()) AS bisa_ditukar
 		FROM poin_member
 		WHERE member_id = ?
 		ORDER BY kadaluarsa_at ASC
@@ -340,10 +381,13 @@ func (r *AdminRepo) PoinByMemberID(ctx context.Context, memberID int) (int, []mo
 	var list []model.PoinDetail
 	for rows.Next() {
 		var p model.PoinDetail
-		if err := rows.Scan(&p.ID, &p.MemberID, &p.Jumlah, &p.Sisa, &p.DiperolehAt, &p.KadaluarsaAt, &p.Status); err != nil {
+		var bisaDitukar bool
+		if err := rows.Scan(&p.ID, &p.MemberID, &p.Jumlah, &p.Sisa, &p.DiperolehAt, &p.KadaluarsaAt, &p.Status, &bisaDitukar); err != nil {
 			return 0, nil, err
 		}
-		if p.Status == "AKTIF" && p.Sisa > 0 {
+		// Batch kedaluwarsa sudah tidak bisa ditukar, jadi tidak dihitung
+		// sebagai saldo aktif (samakan dengan perhitungan di POS).
+		if bisaDitukar {
 			totalAktif += p.Sisa
 		}
 		list = append(list, p)

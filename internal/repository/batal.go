@@ -34,13 +34,13 @@ func (r *AdminRepo) BatalkanTransaksi(ctx context.Context, transaksiID int) erro
 		FOR UPDATE
 	`, transaksiID).Scan(&status, &memberID, &voucherID, &poinDigunakan)
 	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("transaksi tidak ditemukan")
+		return ErrValidasi{Pesan: "Transaksi tidak ditemukan"}
 	}
 	if err != nil {
 		return err
 	}
 	if status != "SELESAI" {
-		return errors.New("transaksi tidak dapat dibatalkan atau sudah berstatus batal")
+		return ErrValidasi{Pesan: "Transaksi tidak dapat dibatalkan atau sudah berstatus batal"}
 	}
 
 	// 2. Kembalikan stok produk berdasarkan transaksi_item (ti.qty)
@@ -102,19 +102,7 @@ func (r *AdminRepo) BatalkanTransaksi(ctx context.Context, transaksiID int) erro
 
 	// 7. Hitung ulang akumulasi belanja 3 bulan & tingkat member jika transaksi punya member
 	if memberID.Valid && memberID.Int64 > 0 {
-		_, err = tx.ExecContext(ctx, `
-			UPDATE member m
-			LEFT JOIN (
-				SELECT member_id, SUM(total_bayar) AS total
-				FROM transaksi
-				WHERE status = 'SELESAI' AND member_id = ?
-				  AND created_at >= NOW() - INTERVAL 3 MONTH
-				GROUP BY member_id
-			) t ON t.member_id = m.id
-			SET m.total_belanja_3_bulan = COALESCE(t.total, 0),
-			    m.tingkat = IF(COALESCE(t.total, 0) >= 1500000, 'GOLD', 'SILVER')
-			WHERE m.id = ?
-		`, memberID.Int64, memberID.Int64)
+		_, err = tx.ExecContext(ctx, sqlPerbaruiTierMember, memberID.Int64, memberID.Int64)
 		if err != nil {
 			return err
 		}
@@ -125,8 +113,12 @@ func (r *AdminRepo) BatalkanTransaksi(ctx context.Context, transaksiID int) erro
 
 // pulihkanPoin mengembalikan poin yang ditukar sebuah transaksi ke batch poin
 // asalnya sehingga masa berlaku dan struktur batch tetap konsisten. Alokasi
-// batch dicatat di tabel transaksi_poin; transaksi lama yang belum punya
-// catatan memakai pendekatan batch terdekat yang masih berlaku.
+// batch dicatat di tabel transaksi_poin.
+//
+// Poin hanya dikembalikan ke batch yang masih bisa ditukar (status AKTIF dan
+// belum kedaluwarsa). Bila batch asalnya sudah dibatalkan atau kedaluwarsa,
+// poin diterbitkan sebagai batch baru dengan masa berlaku 6 bulan — kalau
+// tidak, poin member hilang tanpa jejak saat transaksi dibatalkan.
 func pulihkanPoin(ctx context.Context, tx *sql.Tx, transaksiID int, memberID int64, jumlah int) error {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT poin_id, jumlah FROM transaksi_poin WHERE transaksi_id = ? ORDER BY id ASC
@@ -162,52 +154,32 @@ func pulihkanPoin(ctx context.Context, tx *sql.Tx, transaksiID int, memberID int
 		if kembalikan > sisa {
 			kembalikan = sisa
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE poin_member SET sisa = LEAST(sisa + ?, jumlah) WHERE id = ?
-		`, kembalikan, a.poinID); err != nil {
-			return err
-		}
-		sisa -= kembalikan
-	}
-
-	if sisa > 0 {
-		// Transaksi lama tanpa catatan alokasi: kembalikan ke batch aktif
-		// yang paling dekat kedaluwarsa dan masih punya ruang.
-		batches, err := tx.QueryContext(ctx, `
-			SELECT id, jumlah, sisa
-			FROM poin_member
-			WHERE member_id = ? AND status = 'AKTIF' AND kadaluarsa_at > NOW()
-			ORDER BY kadaluarsa_at ASC, id ASC
-			FOR UPDATE
-		`, memberID)
+		res, err := tx.ExecContext(ctx, `
+			UPDATE poin_member
+			SET sisa = LEAST(sisa + ?, jumlah)
+			WHERE id = ? AND member_id = ?
+			  AND status = 'AKTIF' AND kadaluarsa_at > NOW()
+		`, kembalikan, a.poinID, memberID)
 		if err != nil {
 			return err
 		}
-		defer batches.Close()
-		for batches.Next() {
-			var id, jumlahBatch, sisaBatch int64
-			if err := batches.Scan(&id, &jumlahBatch, &sisaBatch); err != nil {
-				return err
-			}
-			if sisa <= 0 {
-				break
-			}
-			ruang := jumlahBatch - sisaBatch
-			if ruang <= 0 {
-				continue
-			}
-			kembalikan := ruang
-			if int64(sisa) < kembalikan {
-				kembalikan = int64(sisa)
-			}
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE poin_member SET sisa = LEAST(sisa + ?, jumlah) WHERE id = ?
-			`, kembalikan, id); err != nil {
-				return err
-			}
-			sisa -= int(kembalikan)
+		terpakai, err := res.RowsAffected()
+		if err != nil {
+			return err
 		}
-		if err := batches.Err(); err != nil {
+		if terpakai > 0 {
+			sisa -= kembalikan
+		}
+	}
+
+	if sisa > 0 {
+		// Batch asal tidak bisa dipakai lagi (sudah dibatalkan/kedaluwarsa)
+		// atau transaksi lama belum punya catatan alokasi. Terbitkan batch
+		// baru supaya poin member tetap utuh dan bisa ditukar.
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO poin_member (member_id, transaksi_id, jumlah, sisa, diperoleh_at, kadaluarsa_at, status)
+			VALUES (?, NULL, ?, ?, NOW(), NOW() + INTERVAL 6 MONTH, 'AKTIF')
+		`, memberID, sisa, sisa); err != nil {
 			return err
 		}
 	}

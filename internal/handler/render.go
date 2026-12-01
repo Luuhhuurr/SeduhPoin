@@ -90,6 +90,16 @@ func userNama(data any) string {
 	return ""
 }
 
+// contains memberi tahu apakah sebuah ID ada di dalam daftar target promo.
+func contains(list []int, id int) bool {
+	for _, v := range list {
+		if v == id {
+			return true
+		}
+	}
+	return false
+}
+
 var funcs = template.FuncMap{
 	"rupiah":   rupiah,
 	"add_one":  addOne,
@@ -98,6 +108,7 @@ var funcs = template.FuncMap{
 	"desimal":  desimal,
 	"userRole": userRole,
 	"userNama": userNama,
+	"contains": contains,
 }
 
 type Renderer struct {

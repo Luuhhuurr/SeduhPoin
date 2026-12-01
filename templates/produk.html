@@ -23,6 +23,8 @@
     </div>
     <form method="post" action="/produk">
         <input type="hidden" name="id" value="{{.Edit.ID}}">
+        {{/* Stok saat form dibuka, dipakai untuk mendeteksi perubahan stok dari kasir. */}}
+        <input type="hidden" name="stok_lama" value="{{.Edit.Stok}}">
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
             <div class="form-group">
                 <label>Nama Produk</label>
