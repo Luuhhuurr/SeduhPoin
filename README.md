@@ -97,7 +97,7 @@ poinseduh/
 │   │   └── config.go               # Pembaca konfigurasi environment (.env)
 │   ├── kalkulasi/
 │   │   ├── transaksi.go            # Lingkup 3: mesin kalkulasi diskon, FEFO poin & reward
-│   │   └── transaksi_test.go       # Unit test logika bisnis kalkulasi (6/6 pass)
+│   │   └── transaksi_test.go       # Unit test logika bisnis kalkulasi (11/11 pass)
 │   ├── handler/
 │   │   ├── auth.go                 # Login, register, logout
 │   │   ├── admin.go                # Handler cabang, member, promo, voucher (Lingkup 1 & 2)
@@ -115,7 +115,7 @@ poinseduh/
 │   │   ├── admin.go                # Entity: Cabang, Produk, Member, Promo, Voucher
 │   │   ├── member_tier.go          # Lingkup 5: struct BatchPoin & MemberTier
 │   │   ├── laporan.go              # Lingkup 6: DTO laporan analitik
-│   │   ├── transaksi.go            # Lingkup 6: input transaksi kasir & alokasi promo
+│   │   ├── transaksi.go            # Lingkup 6: input transaksi kasir (produk, voucher, poin)
 │   │   ├── user.go                 # Entity User & domain error auth
 │   │   └── errors.go               # Sentinel errors
 │   ├── repository/
@@ -309,7 +309,7 @@ Seluruh fitur fondasi arsitektur, modul autentikasi & RBAC, serta **Lingkup 1 da
 
 ### • Hasil Penyempurnaan dan Pengujian Fitur (Nabila):
 - [x] **Evaluasi struktur kode & modularitas**: Arsitektur *Layered Architecture* Go (`cmd`, `internal/handler`, `internal/repository`, `internal/service`, `internal/model`, `internal/middleware`) telah tertata rapi, bersih, dan berhasil terintegrasi secara mulus dengan modul lain (terbukti pada modul Laporan Luhur).
-- [x] **Penyempurnaan autentikasi & validasi**: Keamanan hash password `bcrypt` aktif, session token unik 64-karakter tersimpan di database dengan masa berlaku 7 hari, dan penegakan otorisasi server-side `RequireRole` berhasil membatasi hak akses per peran (HTTP 403 Forbidden).
+- [x] **Penyempurnaan autentikasi & validasi**: Keamanan hash password `bcrypt` aktif, session token unik 64-karakter (hex) dikirim sebagai cookie HttpOnly sementara **hash SHA-256-nya** yang tersimpan di database dengan masa berlaku 7 hari, dan penegakan otorisasi server-side `RequireRole` berhasil membatasi hak akses per peran (HTTP 403 Forbidden).
 - [x] **Penyempurnaan tampilan & navigasi mandiri per peran**: Antarmuka Kasir dan Member telah berhasil dipisahkan ke rute mandiri yang bersih (`/kasir/transaksi`, `/kasir/riwayat`, `/member/poin`, `/member/riwayat`), bebas tumpang tindih teks, serta sangat ramah pengguna (*readable*).
 - [x] **Pengujian fungsi master data, promo, dan voucher**: CRUD produk lengkap dengan kategori & soft-delete, data 3 cabang kedai terhubung, pendaftaran kartu member Silver & Gold, 4 skenario promo multi-kondisi, serta kuota voucher berkode telah diuji dan berjalan normal.
 - [x] **Sinkronisasi akun member & integritas database**: Akun demo member (`member@seduhkopi.com`) telah disinkronkan tepat dengan kartu **Budi Santoso (`MBR-002`)**, skema database (`db/schema.sql`) telah dilengkapi tabel `transaksi_item`, kolom `voucher_id`, dan `poin_digunakan`.
@@ -407,7 +407,7 @@ Agar pengembangan sistem berjalan lancar dan terstruktur, berikut urutan keterga
 - **Status**: **Selesai** — modul POS sudah terintegrasi lengkap dengan keranjang dinamis, kalkulasi diskon otomatis, validasi bentrok voucher, tukar poin FEFO, potong stok, dan unit test 100% lolos.
 - **Berkas yang Dibuat / Dimodifikasi**:
   - `internal/kalkulasi/transaksi.go` (mesin kalkulasi diskon, aturan bentrok voucher, tukar poin 50%, dan bonus poin Gold 1.5x)
-  - `internal/kalkulasi/transaksi_test.go` (6 unit test logika transaksi)
+  - `internal/kalkulasi/transaksi_test.go` (11 unit test logika transaksi)
   - `internal/repository/transaksi.go` (fungsi atomik `prosesTransaksiPOS`, potong stok dengan lock `FOR UPDATE`, simpan `transaksi_item`, potong poin FEFO, catat ledger `transaksi_promo`, terbitkan poin baru 6 bulan)
   - `templates/kasir_transaksi.html` (antarmuka kasir penjualan POS interaktif dengan keranjang belanja dinamis dan live preview JavaScript)
   - `internal/handler/halaman.go` (ekstraksi item transaksi POS dan redirect ke `/kasir/riwayat`)
