@@ -35,12 +35,12 @@ Sasaran pengguna: **pemilik kedai** yang perlu melihat apakah promo benar-benar 
 | `internal/repository/laporan.go` | Seluruh query 3 laporan analitik + helper `batasPeriode`, `geserBulan`, `labelBulan` |
 | `internal/repository/transaksi.go` | Penulisan ledger `transaksi_promo` (sumber kebenaran Laporan 1) |
 | `internal/model/laporan.go` | DTO `LaporanAnalitik`, `FilterLaporan`, dan seluruh struct rincian |
-| `internal/model/transaksi.go` | Input transaksi kasir & alokasi promo |
+| `internal/model/transaksi.go` | Input transaksi kasir (produk, voucher, poin) |
 | `templates/laporan.html` | UI: 4 KPI, 3 panel laporan, filter, grafik batang, tombol ekspor & cetak |
 | `db/schema.sql` | DDL tabel `transaksi_promo` + seed transaksi & ledger simulasi |
 | `db/migrate_laporan.sql` | Migrasi idempotent untuk instalasi lama |
 | `cmd/web/main.go` | Pendaftaran route `GET /laporan` + `GET /laporan/export.csv` dengan `adminOnly` |
-| `templates/kasir_transaksi.html` | Form kasir POS (sumber input promo yang jadi baris ledger) |
+| `templates/kasir_transaksi.html` | Form kasir POS (sumber input produk, voucher, dan poin untuk baris ledger) |
 
 ---
 
@@ -49,15 +49,14 @@ Sasaran pengguna: **pemilik kedai** yang perlu melihat apakah promo benar-benar 
 ```
 Form Kasir POS (kasir_transaksi.html)  ──►  TambahTransaksiKasir (repository/transaksi.go)
                                                      │
-                                     ┌───────────────┴───────────────┐
-                                     │ kasir pilih produk (Items)    │ kasir isi subtotal manual
-                                     ▼                               ▼
-                        prosesTransaksiPOS()                  jalur fallback
-                                     │                               │
-                                     │  kalkulasi.Hitung()           │
-                                     │  (diskon + FEFO poin)         │
-                                     └───────────────┬───────────────┘
                                                      │
+                                                     ▼
+                                          prosesTransaksiPOS()
+                                                     │
+                                          kalkulasi.Hitung()
+                                          (diskon + FEFO poin)
+                                                     │
+                                                     ▼
                                             db.BeginTx  (satu transaksi DB)
                                                      │
               ┌──────────────────────────────────────┼──────────────────────────────┐
@@ -84,7 +83,7 @@ Form Kasir POS (kasir_transaksi.html)  ──►  TambahTransaksiKasir (reposito
 
 Prinsip: **satu request → satu query agregat per laporan**, seluruh perhitungan porsi/kumulatif dilakukan di Go agar aturan bisnis (urutan tingkat, sumbu bulan kosong) mudah dikontrol.
 
-**Catatan integrasi tim:** nominal diskon yang masuk ke ledger berasal dari package `internal/kalkulasi` (Lingkup 3, Rahma) untuk alur POS lengkap, dan dari alokasi promo yang dikirim kasir untuk alur fallback. Modul Lingkup 6 **tidak menghitung diskon sendiri** — tugasnya hanya mencatat dan mengagregasi diskon yang sudah diputuskan mesin kalkulasi, sehingga angka laporan selalu sama dengan yang terpotong di struk kasir.
+**Catatan integrasi tim:** nominal diskon yang masuk ke ledger berasal dari package `internal/kalkulasi` (Lingkup 3, Rahma), yang dipanggil dari `prosesTransaksiPOS()`. Modul Lingkup 6 **tidak menghitung diskon sendiri** — tugasnya hanya mencatat dan mengagregasi diskon yang sudah diputuskan mesin kalkulasi, sehingga angka laporan selalu sama dengan yang terpotong di struk kasir.
 
 ---
 
@@ -132,9 +131,8 @@ Jadi `terpakai * nilai` hanya benar untuk 2 dari 4 jenis promo. Ledger `transaks
 > **Aturan main:** ledger hanya boleh ditulis oleh alur penyimpanan transaksi di `internal/repository/transaksi.go`, di dalam `db.BeginTx` yang **sama** dengan penyimpanan transaksi.
 
 - Tidak ada endpoint lain yang menyentuh `transaksi_promo`.
-- Ada dua jalur penulisan, keduanya di file yang sama dan di dalam satu transaksi DB:
-  1. `TambahTransaksiKasir` → `prosesTransaksiPOS()` — alur POS lengkap (kasir memilih produk), nominal diskon dari `kalkulasi.Hitung()`.
-  2. `TambahTransaksiKasir` — jalur fallback saat kasir belum memilih produk, nominal diskon dari alokasi promo pada form.
+- Ada satu jalur penulisan, di `internal/repository/transaksi.go` dan di dalam satu transaksi DB:
+  1. `TambahTransaksiKasir` → `prosesTransaksiPOS()` — alur POS lengkap (kasir memilih produk), nominal diskon dari `kalkulasi.Hitung()`. Server menghitung sendiri subtotal, diskon, dan poin; nilai yang dikirim form tidak pernah dipakai untuk uang.
 - Kalau `INSERT transaksi_item` / `poin_member` gagal, seluruh transaksi di-`Rollback()` → ledger pun hilang, tidak ada data yatim.
 - Validasi tambahan sebelum menulis ledger: promo harus ada, `aktif = 1`, kuota belum habis, kode voucher valid, dan kuota voucher masih tersedia.
 - Pembatalan tidak menghapus baris ledger, melainkan mengubah status transaksinya menjadi `DIBATALKAN` — jadi jejak historis tetap ada, tapi tidak ikut dihitung laporan (lihat 5.4).
