@@ -11,14 +11,14 @@
 
 | # | Langkah | Cara |
 | :--- | :--- | :--- |
-| 1 | Nyalakan Apache + MySQL + aplikasi | Klik dua kali `JALANKAN.bat` di root proyek. Tunggu muncul `server jalan di :8081`. **Catatan:** `JALANKAN.bat` memilih port otomatis — 8080 kalau kosong, 8081 kalau 8080 sudah dipakai (di mesin ini Docker memakai 8080, jadi hasilnya 8081). Selalu ikut URL yang tercetak di jendela konsol. |
+| 1 | Nyalakan Apache + MySQL + aplikasi | Klik dua kali `JALANKAN.bat` di root proyek. Tunggu baris `server jalan di :8080`. **Penting:** `JALANKAN.bat` memilih port otomatis (8080 → 8081 → 8082, sesuai mana yang kosong) dan **ikut URL yang tercetak di jendela konsol**, jangan diasumsikan selalu 8080. |
 | 2 | Cek phpMyAdmin | Browser → `http://localhost/phpmyadmin` → harus muncul, bukan "Not Found". Klik database `seduhpoin` → tabel `transaksi_promo`. |
-| 3 | Cek halaman laporan | `http://localhost:8081/laporan` → 4 KPI harus tampil: **Rp143.200 / 1058 / Rp1.058.000 / 4** |
+| 3 | Cek halaman laporan | `http://localhost:8080/laporan` → 4 KPI harus tampil: **Rp143.200 / 1058 / Rp1.058.000 / 4** |
 | 4 | Siapkan tab browser | Tab 1 = `/laporan`, Tab 2 = phpMyAdmin (tab `transaksi_promo`), Tab 3 = editor VS Code (file `internal/repository/laporan.go`) |
 | 5 | Logout dulu | Jangan sampai sesi sisa dari role lain nyangkut. Login ulang sebagai Admin saat presentasi. |
 | 6 | Kredensial | Admin `admin@seduhkopi.com` / `admin123` · Kasir `kasir@seduhkopi.com` / `kasir123` |
 
-> **Catatan WSL:** kalau `localhost/phpmyadmin` 404 atau aplikasi error `Access denied`, WSL mengambil alih port 80/3306. Jalankan:
+> **Catatan WSL:** kalau `localhost/phpmyadmin` 404 atau aplikasi error `Access denied`, WSL mengambil alih port 80/3306. `JALANKAN.bat` sudah menghentikan keduanya secara otomatis, jadi cukup klik ulang. Kalau tetap bermasalah, jalankan manual:
 > `wsl -u root -e systemctl stop apache2` dan `wsl -u root -e systemctl stop mysql`, lalu ulangi langkah 1.
 
 ---
@@ -35,7 +35,7 @@
 
 ## 2. Tunjukkan 4 KPI — 1 menit
 
-> `[buka http://localhost:8081/laporan, login Admin]`
+> `[buka http://localhost:8080/laporan, login Admin]`
 
 **"Ini halaman `/laporan`. Empat angka di atas:**
 
@@ -166,10 +166,10 @@
 
 | Gejala | penyebab | Solusi cepat |
 | :--- | :--- | :--- |
-| `Access denied for user 'root'@'localhost'` | WSL MariaDB ambil port 3306 | `wsl -u root -e systemctl stop mysql`, ulangi `JALANKAN.bat` |
-| phpMyAdmin "Not Found" | WSL Apache ambil port 80 | `wsl -u root -e systemctl stop apache2` |
+| `Access denied for user 'root'@'localhost'` | WSL MariaDB ambil port 3306 | klik ulang `JALANKAN.bat` (otomatis stop WSL) |
+| phpMyAdmin "Not Found" | WSL Apache ambil port 80 | klik ulang `JALANKAN.bat` (otomatis stop WSL) |
 | Halaman 500 / "database terhubung" gagal | mysqld mati | Jalankan ulang `JALANKAN.bat` |
-| `server jalan di :8081` tapi tidak bisa dibuka | port bentrok | `netstat -ano \| findstr :8081` → ubah `ADDR` di `.env` ke `:8082` |
+| `server jalan di :8080` tapi tidak bisa dibuka | port bentrok | tutup tab/app lama, klik ulang `JALANKAN.bat` — ia otomatis cari port kosong berikutnya |
 | Login ditolak terus | bukan ADMIN / akun terkunci | akun dikunci 5x percobaan / 15 menit — tunggu 15 menit, pakai `admin@seduhkopi.com` |
 
 ## B. Kalau ditanya "kenapa angkanya segini?" — angka acuan
